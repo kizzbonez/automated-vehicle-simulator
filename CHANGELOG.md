@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes to this project are documented here. The project follows
+[Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`.
+
+> Educational simulation for an AI system design course. Not a real autonomous driving system.
+
+## [1.0.0] - 2026-10-27
+
+First public release.
+
+### AI model (one model drives and parks)
+- Every model version is one package with a **perception network** (proceed / slow / brake + confidence) and an **AI driver network** that commands the actuators: steering angle, accelerator / brake, gear (D / R / P) and lane decisions (keep, move left / right, pass an obstacle).
+- The AI driver reads the road itself from simulated camera evidence: traffic-light lamps and countdown, speed-limit signs (it remembers the last sign it read) and lane lines.
+- 360-degree roof LiDAR scan (12 sectors) and motion forecasting: predicted 1-3 s trajectories of tracked people, animals, two-wheelers and cars, plus the car's own planned trajectory.
+- Training by imitation learning from a rule-based driving instructor with DAgger; the instructor only produces labels and never drives a fleet car. `npm run train-driver` trains the base network offline (`seed/ai-driver.json`).
+- AI OFF means no driver: the car brakes to a standstill. New fault *AI ignores hazards (worst case)* for the Path B demonstration.
+- Path B (Independent Safety Monitor, TTC < 2 s) and the ultrasonic safety stop in parking lots can only brake.
+
+### Driving and simulation
+- Kinematic bicycle model for the AV: motion comes only from the commanded steering and acceleration, including junction curves and lane changes; kerb strikes are lane-departure events.
+- Procedural Metro Manila town with traffic, pedestrians (adults, children, elderly), pets, obstacles, occlusion, day / night / glare and clear / rain / fog.
+- Standard traffic signals (3-lamp heads with visors, backplates and countdown displays), pedestrian signals and speed-limit signs in 3D.
+- Parking in two town lots: enter, reverse into a free bay, park, leave and rejoin traffic - by the same AI driver network.
+
+### Platform
+- Seed CSV import through a 7-dimension data-quality gate (report, failed records, quarantine queue, CSV / PDF export).
+- Live fleet of five vehicles (V001-V005) streamed over WebSocket: Fleet Overview, Vehicle Detail (3D view, cockpit, AI driver outputs, pipeline), Data Quality, Model Performance & Drift, Alerts, Retraining, Evaluation & Registry, OTA Deployments, Parking, Scenarios & 3D World, Fault Injection, Settings, Audit Log.
+- Autonomous self-training loop: hard-case collection and auto-labelling, triggers, training (perception + AI driver), evaluation gate (held-out test set, scenario suite, driving test, held-out parking tests, forecasting error), shadow mode, simulation canary, named Safety Reviewer approval, automatic rollback.
+- Signed (Ed25519) and SHA-256-verified staged OTA rollouts (20 % / 60 % / 100 %) for models and HD maps, with tamper / downgrade / delayed-update simulations and one-click rollback.
+- Three roles (Operator, Data Steward, ML Engineer / Safety Reviewer), audit log, SQLite persistence, REST + WebSocket API, Docker and docker-compose.

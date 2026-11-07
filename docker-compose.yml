@@ -1,0 +1,19 @@
+# docker compose up --build   ->  open http://localhost:3000
+services:
+  av-platform:
+    build: .
+    image: av-fleet-ai-monitoring:latest
+    container_name: av-fleet-ai-monitoring
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+    volumes:
+      # SQLite database: events, quality results, model registry, deployments, audit log
+      - av-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  av-data:

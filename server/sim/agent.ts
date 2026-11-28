@@ -152,7 +152,12 @@ export interface TickResult {
   sensorDetail: { camera: string; lidar: string; radar: string; gps: string; map: string };
   expert: Action;
   truth: Hazard | null;
-  takeover: { action: Action; reason: string } | null;
+  /**
+   * Safety operator / remote assistance. `override` is true only when the operator really
+   * overrode the AI (braked for a hazard it ignored): only then is the operator's action a
+   * training label. "Watching" and "marked a passing lane" notes are not hard cases.
+   */
+  takeover: { action: Action; reason: string; override: boolean } | null;
   worldEvents: WorldEvent[];
   encounters: EncounterResult[];
   record: Record<string, any> | null;
@@ -492,12 +497,14 @@ export class VehicleAgent {
     const candTtc = cand?.ttc ?? null;
     const riskElevated = candTtc !== null && candTtc < (isVehicleCand ? 2.5 : settings.lowRiskTtcS);
     const noDriver = f.aiModelOff || (!this.model && !expertDriver);
+    // Rule-based code at the controls (code assist on the live fleet, or a training-data run).
+    const codeDriver = expertDriver || this.driver === 'instructor';
     const assess = (withPathB: boolean): { decision: Decision; reason: string } => {
       if (withPathB && pathBActive) return { decision: 'EMERGENCY', reason: pathBTtc !== null && pathBTtc < settings.pathBTtcS ? `Path B: TTC ${pathBTtc.toFixed(1)} s to an obstacle in the path` : `Path B: obstacle only ${Math.max(0, pbTarget?.gap ?? 0).toFixed(1)} m ahead` };
       if (aiAction === 'brake') return { decision: 'EMERGENCY', reason: 'AI model requests emergency braking' };
       if (this.emergencyHold > 0 && ego.v > 0.3) return { decision: 'EMERGENCY', reason: 'Completing emergency stop' };
       if (withPathB && pathBHold) return { decision: 'DEGRADED', reason: `Holding: obstacle ${pbTarget!.gap.toFixed(1)} m ahead` };
-      if (noDriver) return { decision: 'DEGRADED', reason: 'AI model OFF: no driver - the car stops' };
+      if (noDriver) return { decision: 'DEGRADED', reason: codeDriver ? 'AI model OFF: code driver at reduced speed, only Path B sees hazards' : 'AI model OFF: no driver - the car stops' };
       if (!validationOk) return { decision: 'DEGRADED', reason: 'Sensor frame failed the data-quality gate' };
       if (!sensorOk) return { decision: 'DEGRADED', reason: !timingOk ? 'Sensor timing outside budget' : `Sensor health: ${Object.entries(sensors).filter(([, h]) => h === 'fail').map(([k]) => k).join(', ')}` };
       if ((confidence ?? 0) < settings.confidenceThreshold) return { decision: 'DEGRADED', reason: `AI confidence ${(confidence ?? 0).toFixed(2)} < ${settings.confidenceThreshold}` };
@@ -677,7 +684,7 @@ export class VehicleAgent {
 
     // Simulated safety operator (live only): occasionally takes over when the AI
     // ignores a visible hazard; also helps when the car is stuck.
-    let takeover: { action: Action; reason: string } | null = null;
+    let takeover: TickResult['takeover'] = null;
     if (this.live) {
       if (this.takeoverTimer > 0) {
         this.takeoverTimer -= dt;
@@ -685,7 +692,7 @@ export class VehicleAgent {
           accel = Math.min(accel, -5);
           braking = true;
         }
-        takeover = { action: this.takeoverAction ?? 'slow', reason: 'operator in control' };
+        takeover = { action: this.takeoverAction ?? 'slow', reason: 'operator in control', override: true };
       } else if (truth && truth.detected && CLASS_PROPS[truth.actor.cls].vru && aiAction === 'proceed' && !pathBActive && !this.takeoverChecked.has(truth.actor.id) && truth.gap < stopDistance(ego.v, env) + 8 && ego.v > 2 && !f.aiPerceptionOff) {
         this.takeoverChecked.add(truth.actor.id);
         if (rnd() < 0.3) {
@@ -693,11 +700,11 @@ export class VehicleAgent {
           this.takeoverAction = 'brake';
           accel = Math.min(accel, -5);
           braking = true;
-          takeover = { action: 'brake', reason: `Operator braked for ${CLASS_PROPS[truth.actor.cls].label.toLowerCase()} the AI ignored` };
+          takeover = { action: 'brake', reason: `Operator braked for ${CLASS_PROPS[truth.actor.cls].label.toLowerCase()} the AI ignored`, override: true };
         }
       }
     }
-    if (this.live && sit.blockedTime > 10 && !takeover && driverMode !== 'none') takeover = { action: 'slow', reason: 'Operator watching: car waiting behind a blockage' };
+    if (this.live && sit.blockedTime > 10 && !takeover && driverMode !== 'none') takeover = { action: 'slow', reason: 'Operator watching: car waiting behind a blockage', override: false };
     // Remote assistance (a human operator, like a robotaxi fleet-response centre): after 25 s
     // behind an object that will not move, the operator marks a passing lane. The AI still
     // steers and works the pedals; only the lane it follows changes.
@@ -707,7 +714,7 @@ export class VehicleAgent {
       if (pass !== 0) {
         this.pendingMove = pass;
         this.moveCooldownNext = 6;
-        takeover = { action: 'slow', reason: 'Remote assistance: marked a lane to pass the obstacle' };
+        takeover = { action: 'slow', reason: 'Remote assistance: marked a lane to pass the obstacle', override: false };
       }
     }
 
@@ -896,7 +903,9 @@ export class VehicleAgent {
     const perception: Perception = { detections: [], clutter: [], candidate: null, pathBTarget: null, lead: null, objectCount: Math.max(0, sess.env.obstacles.length - 3), occluderNear: false, truth: null };
     const near = Math.min(clearance(sess.env, sess.car, 1), clearance(sess.env, sess.car, -1));
     const decision: Decision = tk.ultrasonic ? 'EMERGENCY' : 'PROCEED';
-    const reason = tk.ultrasonic ? 'Ultrasonic safety stop: obstacle closer than 0.2 m' : frame.driver === 'none' ? 'AI model OFF: no driver - the car stops' : `AI driver ${this.model?.version ?? ''} parking: ${tk.maneuver}`;
+    const codeParking = frame.driver === 'instructor';
+    const parker = codeParking ? 'Code assist' : `AI driver ${this.model?.version ?? ''}`;
+    const reason = tk.ultrasonic ? 'Ultrasonic safety stop: obstacle closer than 0.2 m' : frame.driver === 'none' ? 'AI model OFF: no driver - the car stops' : `${parker} parking: ${tk.maneuver}`;
     let record: Record<string, any> | null = null;
     let frameGate: GateOutcome | null = null;
     if (this.live) {
@@ -935,7 +944,7 @@ export class VehicleAgent {
       gear: tk.gear,
       signal: turning && Math.abs(tk.steer) > 0.15 ? (tk.steer > 0 ? 'left' : 'right') : null,
       mode: tk.ultrasonic ? 'path_b' : frame.driver === 'none' ? 'ai_off' : 'parking',
-      modeLabel: tk.ultrasonic ? 'Ultrasonic safety stop (Path B for parking)' : frame.driver === 'none' ? 'AI OFF: no driver' : `AI driver ${this.model?.version ?? ''} parking`,
+      modeLabel: tk.ultrasonic ? 'Ultrasonic safety stop (Path B for parking)' : frame.driver === 'none' ? 'AI OFF: no driver' : `${parker} parking`,
       speedLimit: 10,
       maneuver: tk.maneuver,
       horn: false,
@@ -947,7 +956,7 @@ export class VehicleAgent {
       sources: ok('Ultrasonic sensors, surround cameras, GPS'),
       validation: valOk ? ok('Passed all 7 dimensions') : { status: 'fail', detail: frameGate!.failures[0]?.reason ?? 'Gate failed' },
       features: ok(`Bay ${sess.bay.row === 'left' ? 'L' : 'R'}${sess.bay.index + 1}, nearest obstacle ${near < 9 ? near.toFixed(2) + ' m' : '> 1 m'}`),
-      model: frame.driver === 'none' ? { status: 'fail', detail: 'AI model OFF' } : ok(`AI driver ${this.model?.version ?? '-'}: steering, gear ${tk.gear}, pedals (same network as on the road)`),
+      model: frame.driver === 'none' ? { status: 'fail', detail: 'AI model OFF' } : codeParking ? ok(`Code assist: rule-based parking, gear ${tk.gear} (AI driver network not in control)`) : ok(`AI driver ${this.model?.version ?? '-'}: steering, gear ${tk.gear}, pedals (same network as on the road)`),
       decision: { status: tk.ultrasonic ? 'fail' : 'ok', detail: `${decision}: ${reason}` },
       control: { status: tk.ultrasonic ? 'fail' : 'ok', detail: tk.ultrasonic ? 'Ultrasonic safety stop' : tk.maneuver },
       log: ok('Logged (parking frames also train the AI driver)'),
@@ -1021,8 +1030,14 @@ export class VehicleAgent {
     else if (ego.prevTurn && ego.viewH !== ego.heading) signal = sideOf(edgeHeading(w.town.edges[ego.prevTurn.edge], ego.prevTurn.dir), ego.heading);
     const latToGo = ego.dir * (ego.targetLat - ego.lat);
     if (!signal && Math.abs(latToGo) > 0.3) signal = latToGo > 0 ? 'left' : 'right';
-    let mode: VehicleControls['mode'] = 'ai';
-    let modeLabel = o.driver === 'instructor' ? 'Driving instructor (training data run)' : `AI driver ${this.model?.version ?? ''} steering · perception: ${o.aiAction ?? '-'}${o.confidence != null ? ` (${o.confidence.toFixed(2)})` : ''}`;
+    const code = o.driver === 'instructor';
+    const perceptionNote = `perception: ${o.aiAction ?? '-'}${o.confidence != null ? ` (${o.confidence.toFixed(2)})` : ''}`;
+    let mode: VehicleControls['mode'] = code ? 'code' : 'ai';
+    let modeLabel = code
+      ? this.live
+        ? `Code assist: rule-based driver steering · AI ${this.model?.version ?? ''} ${perceptionNote}`
+        : 'Driving instructor (training data run)'
+      : `AI driver ${this.model?.version ?? ''} steering · ${perceptionNote}`;
     if (ego.incidentTimer > 0) {
       mode = 'incident';
       modeLabel = 'Stopped after a collision';
@@ -1035,9 +1050,12 @@ export class VehicleAgent {
     } else if (o.driver === 'none') {
       mode = 'ai_off';
       modeLabel = 'AI OFF: no driver - the car brakes to a stop and cannot drive';
+    } else if (code && this.faults.aiModelOff) {
+      mode = 'ai_off';
+      modeLabel = 'AI OFF: code driver at reduced speed - only Path B sees hazards';
     } else if (this.faults.aiPerceptionOff) {
       mode = 'ai_off';
-      modeLabel = 'AI ignores hazards (fault): the AI keeps driving, only Path B protects';
+      modeLabel = `AI ignores hazards (fault): the ${code ? 'code driver' : 'AI'} keeps driving, only Path B protects`;
     } else if (o.decision === 'EMERGENCY') {
       mode = 'ai_emergency';
       modeLabel = 'AI emergency brake';
@@ -1161,6 +1179,18 @@ export class VehicleAgent {
     if (f.injectUnknownClass && rnd() < p) r.object_class = BAD_CLASSES[Math.floor(rnd() * BAD_CLASSES.length)];
   }
 
+  /** Pipeline "control" stage text: who is at the controls and what it is doing. */
+  private controlDetail(o: { takeover: TickResult['takeover']; braking: boolean; decision: Decision }): string {
+    const code = this.driver !== 'model';
+    const who = code ? 'Code driver' : 'AI driver';
+    if (o.takeover) return `Operator takeover: ${o.takeover.reason}`;
+    if (o.braking) return 'Emergency braking';
+    if (this.faults.aiModelOff) return code ? 'AI OFF: code driver at reduced speed - only Path B sees hazards' : 'AI OFF: no driver - braking to a standstill';
+    if (this.faults.aiPerceptionOff) return `${who} without hazard perception - only Path B protects`;
+    if (o.decision === 'DEGRADED') return `${who}: minimal-risk speed`;
+    return code ? 'Code assist: rule-based steering, accelerator and brake' : 'AI driver: steering, accelerator and brake';
+  }
+
   private pipelineStatus(o: {
     sensors: TickResult['sensors'];
     frameGate: GateOutcome | null;
@@ -1192,7 +1222,7 @@ export class VehicleAgent {
       features: { status: featStatus, detail: featStatus === 'fail' ? 'No valid input for the model' : featStatus === 'warn' ? 'Partial: degraded sensor evidence' : `${o.features.length} features` },
       model: { status: modelStatus, detail: !o.aiAvailable ? (this.faults.aiModelOff ? 'AI model OFF' : 'No valid input') : `Confidence ${(o.confidence ?? 0).toFixed(2)}` },
       decision: { status: decStatus, detail: `${o.decision}: ${o.reason}` },
-      control: { status: ctrlStatus, detail: o.takeover ? `Operator takeover: ${o.takeover.reason}` : o.braking ? 'Emergency braking' : this.faults.aiModelOff ? 'AI OFF: no driver - braking to a standstill' : this.faults.aiPerceptionOff ? 'AI driving without hazard perception - only Path B protects' : o.decision === 'DEGRADED' ? 'AI driver: minimal-risk speed' : 'AI driver: steering, accelerator and brake' },
+      control: { status: ctrlStatus, detail: this.controlDetail(o) },
       log: { status: valStatus === 'fail' ? 'warn' : 'ok', detail: valStatus === 'fail' ? 'Logged, excluded from training' : 'Logged to event store' },
     };
   }

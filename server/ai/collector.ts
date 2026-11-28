@@ -87,7 +87,10 @@ export class HardCaseCollector {
 
     const win = this.windows.get(vid);
     let logged = false;
-    if (r.takeover) {
+    if (r.takeover?.override) {
+      // Only a real override (the operator braked for a hazard the AI ignored) labels a frame.
+      // "Operator watching" a car stuck behind a blockage is not a hazard decision: logging it
+      // at 10 Hz as "slow" once flooded the dataset and every retrained candidate failed the gate.
       out.push({ ...base, label: r.takeover.action, label_source: 'takeover', hard_case: true, hard_type: 'takeover' });
       logged = true;
     } else if (win && t <= win.until) {

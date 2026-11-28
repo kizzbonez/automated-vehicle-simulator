@@ -139,6 +139,10 @@ function pruneOldData() {
   db.prepare("DELETE FROM events WHERE source = 'live' AND received_at < ?").run(cutoff);
   db.prepare("DELETE FROM quality_results WHERE source = 'live' AND created_at < ?").run(cutoff);
   db.prepare("DELETE FROM quarantine WHERE source = 'live' AND created_at < ? AND status != 'open'").run(cutoff);
+  // Hard cases are kept longer than normal frames but are capped too. Otherwise they fill the
+  // table, every normal frame is deleted and training sees almost no ordinary driving.
+  const hard = (db.prepare('SELECT COUNT(*) AS n FROM driving_logs WHERE hard_case = 1').get() as { n: number }).n;
+  if (hard > 100_000) db.prepare('DELETE FROM driving_logs WHERE id IN (SELECT id FROM driving_logs WHERE hard_case = 1 ORDER BY id LIMIT ?)').run(hard - 100_000);
   const n = (db.prepare('SELECT COUNT(*) AS n FROM driving_logs').get() as { n: number }).n;
   if (n > 150_000) db.prepare('DELETE FROM driving_logs WHERE hard_case = 0 AND id IN (SELECT id FROM driving_logs WHERE hard_case = 0 ORDER BY id LIMIT ?)').run(n - 150_000);
   const c = (db.prepare('SELECT COUNT(*) AS n FROM control_logs').get() as { n: number }).n;

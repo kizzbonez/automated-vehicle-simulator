@@ -362,7 +362,7 @@ export interface VehicleControls {
   gear: 'P' | 'R' | 'N' | 'D';
   signal: 'left' | 'right' | null;
   /** Who is in control this frame. */
-  mode: 'ai' | 'ai_minimal_risk' | 'ai_emergency' | 'path_b' | 'operator' | 'ai_off' | 'incident' | 'parking';
+  mode: 'ai' | 'code' | 'ai_minimal_risk' | 'ai_emergency' | 'path_b' | 'operator' | 'ai_off' | 'incident' | 'parking';
   modeLabel: string;
   speedLimit: number;
   maneuver: string;

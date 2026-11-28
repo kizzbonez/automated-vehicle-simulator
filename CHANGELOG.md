@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The project follows
 
 > Educational simulation for an AI system design course. Not a real autonomous driving system.
 
+## [Unreleased]
+
+### Added
+- **Code assist driving** (Settings → Driving, on by default): the rule-based driver steers and works the pedals of the live fleet on the road and in parking lots, while the AI perception network still decides proceed / slow / brake and Path B still overrides. Turn it off to let the AI driver network drive everything. The cockpit, 3D view, AI driver panel and pipeline show when code is driving.
+
+### Fixed
+- **Self-training rejected almost every candidate.** "Operator watching" (a car waiting over 10 s behind a blockage) and "remote assistance" notes were logged 10 times per second as `takeover` hard cases labelled `slow`. They made up about 99 % of the training logs, so candidates lost pedestrian / animal recall and failed the gate, and the 500-hard-case trigger fired every few minutes. Only real operator overrides are hard cases now, and training skips the old rows.
+- Log cleanup never deleted hard cases, so once they passed 150,000 rows every normal driving frame was deleted. Hard cases are now capped at 100,000.
+
 ## [1.0.0] - 2026-10-27
 
 First public release.

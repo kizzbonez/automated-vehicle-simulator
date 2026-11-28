@@ -215,7 +215,9 @@ function assemble(params: TrainParams) {
     }
   }
   if (params.includeLogs) {
-    const rows = db.prepare('SELECT features, label, hard_case, hard_type, object_class, occluded, night, weather, scenario_id FROM driving_logs WHERE approved = 1 ORDER BY id DESC LIMIT 60000').all() as any[];
+    // Real operator overrides are always "brake". Older databases also hold "slow" takeover rows
+    // from "operator watching" notes (see collector.ts); they are not hazard labels, so skip them.
+    const rows = db.prepare("SELECT features, label, hard_case, hard_type, object_class, occluded, night, weather, scenario_id FROM driving_logs WHERE approved = 1 AND (hard_type IS NULL OR hard_type != 'takeover' OR label = 'brake') ORDER BY id DESC LIMIT 60000").all() as any[];
     for (const r of rows) {
       if (isHeldOut(r.scenario_id)) {
         counts.heldOutExcluded++;

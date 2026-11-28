@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { SCENARIOS_LABELS } from './scenarioLabels';
 import type { GateCheck, ModelInfo } from '../../../shared/types';
-import { Badge, Button, Card, cx, Empty, Field, inputCls, Mono, Modal, PermButton, Select, Table, Td, Th, Toggle } from '../components/ui';
+import { Badge, Button, Card, cx, Empty, Field, inputCls, Mono, Modal, PermButton, Select, Table, Td, Th, Toggle, useCan } from '../components/ui';
 import { api } from '../lib/api';
 import { dateTime, shortHash } from '../lib/format';
 import { pushToast, useLive } from '../lib/store';
@@ -21,7 +21,9 @@ export function useApprove() {
   const user = useLive((s) => s.user)!;
   const [target, setTarget] = useState<ModelInfo | null>(null);
   const reviewer = user.name;
-  const [deploy, setDeploy] = useState(true);
+  const canDeploy = useCan('deploy');
+  const [deployWanted, setDeploy] = useState(true);
+  const deploy = deployWanted && canDeploy;
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     if (!target) return;
@@ -58,7 +60,7 @@ export function useApprove() {
         <Field label="Safety Reviewer">
           <div className="rounded-lg bg-slate-50 px-3 py-1.5 text-sm text-slate-700">{reviewer} (your account)</div>
         </Field>
-        <Toggle checked={deploy} onChange={setDeploy} label="Start the staged OTA rollout now" description="20% → 60% → 100% of the fleet, each stage only if no new safety alerts" />
+        <Toggle checked={deploy} disabled={!canDeploy} onChange={setDeploy} label="Start the staged OTA rollout now" description={canDeploy ? '20% → 60% → 100% of the fleet, each stage only if no new safety alerts' : 'Needs the "Deploy OTA updates" permission; someone who has it can deploy from the OTA page.'} />
       </div>
     </Modal>
   );

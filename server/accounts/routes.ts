@@ -10,9 +10,10 @@ import express, { type Response } from 'express';
 import { EMAIL_RE } from '../../shared/accounts';
 import { hasPerm, PERMISSION_CODES, PERMISSIONS, type Permission } from '../../shared/constants';
 import { audit } from '../audit';
-import { actorOf, bearerToken, clientIp, requireAuth, requirePerm, type AuthedRequest } from '../auth';
-import { emailConfigured, emailLog, emailView, inviteMail, passwordChangedMail, resetMail, saveSiteConfig, saveSmtp, sendMail, siteConfig, smtpConfig, testMail, validateSmtp, verifySmtp, type SmtpConfig } from './mail';
+import { actorOf, bearerToken, clientIp, requireAuth, requirePerm, requireSuperuser, type AuthedRequest } from '../auth';
+import { emailChangedMail, emailConfigured, emailLog, emailView, inviteMail, passwordChangedMail, resetMail, saveSiteConfig, saveSmtp, sendMail, siteConfig, smtpConfig, testMail, validateSmtp, verifySmtp, type SmtpConfig } from './mail';
 import {
+  accountForIdentifier,
   authenticate,
   changeOwnPassword,
   checkSetupCode,
@@ -80,13 +81,29 @@ function assertCanGrant(actor: Principal, perms: Permission[], what: string): vo
   if (missing.length) throw new HttpError(403, `You can only give permissions you have yourself. ${what} would give: ${missing.map((p) => PERMISSIONS[p].label).join(', ')}.`);
 }
 
-function assertCanManage(actor: Principal, target: { isSuperuser: boolean }): void {
-  if (target.isSuperuser && !actor.isSuperuser) throw new HttpError(403, 'Only a superuser can change a superuser account.');
+type Target = { id: number; username: string; isSuperuser: boolean; effectivePerms: Permission[] };
+
+/** Non-superusers cannot change superuser accounts at all. */
+function assertCanManage(actor: Principal, target: Target): void {
+  if (!actor.isSuperuser && target.isSuperuser) throw new HttpError(403, 'Only a superuser can change a superuser account.');
+}
+
+/**
+ * Credentials (password, email, removing the password) of a user who has permissions the
+ * actor lacks: changing them would let the actor sign in as that user and use those
+ * permissions. Only a superuser, or an admin who has all of them too, may do it.
+ */
+function assertCanTakeOver(actor: Principal, target: Target): void {
+  assertCanManage(actor, target);
+  if (actor.isSuperuser) return;
+  const extra = target.effectivePerms.filter((p) => !actor.perms.includes(p));
+  if (extra.length) throw new HttpError(403, `${target.username} has permissions you do not have (${extra.map((p) => PERMISSIONS[p].label).join(', ')}), so only a superuser can change their password or email. You can email them a reset link to their own address.`);
 }
 
 async function sendLink(userId: number, purpose: TokenPurpose, invitedBy: string): Promise<{ status: string; expiresAt: number }> {
   const u = userInfo(userId)!;
   if (!u.email) throw new HttpError(400, `${u.username} has no email address. Add one first.`);
+  if (!u.isActive) throw new HttpError(400, `${u.username} is disabled, so the link would not work. Turn on "Active" first.`);
   const { token, expiresAt } = createUserToken(userId, purpose);
   const link = linkFor(purpose, token);
   const mail = purpose === 'invite' ? inviteMail(u, link, POLICY.inviteTtlMs, invitedBy) : resetMail(u, link, POLICY.resetTtlMs);
@@ -151,13 +168,16 @@ authApi.post(
   '/login',
   wrap(async (req) => {
     const ip = clientIp(req);
-    if (!limits.login.hit(ip)) throw new HttpError(429, 'Too many sign-in attempts from this device. Wait a few minutes and try again.');
+    if (!limits.login.check(ip)) throw new HttpError(429, 'Too many failed sign-in attempts from this device. Wait a few minutes and try again.');
     const { username, password, remember } = req.body ?? {};
     let uid: number;
     try {
       uid = await authenticate(String(username ?? ''), String(password ?? ''));
     } catch (e: any) {
-      audit({ name: String(username ?? '').slice(0, 150) || '(empty)', role: 'anonymous' }, 'auth.login_failed', 'auth', { ip, reason: e?.message });
+      limits.login.add(ip);
+      // Log the account it matched, never the typed text (people type passwords into the username box).
+      const account = accountForIdentifier(String(username ?? ''));
+      audit({ name: account ?? '(no such account)', role: 'anonymous' }, 'auth.login_failed', account ? `user:${account}` : 'auth', { ip, reason: e?.message });
       throw e;
     }
     const { token, principal } = createSession(uid, { remember: !!remember, ip, userAgent: ua(req) });
@@ -188,9 +208,9 @@ authApi.post(
     if (!limits.reset.hit(ip)) throw new HttpError(429, 'Too many requests. Wait a few minutes and try again.');
     const u = findByEmail(email);
     if (u && u.isActive && limits.resetPerAddress.hit(email.toLowerCase())) {
-      const purpose: TokenPurpose = u.hasPassword ? 'reset' : 'invite';
+      // Always a reset link (an admin's pending invite stays valid).
       // Not awaited: answering after the SMTP round-trip would reveal that the address exists.
-      void sendLink(u.id, purpose, 'An administrator').catch(() => {});
+      void sendLink(u.id, 'reset', '').catch(() => {});
       audit({ name: u.username, role: 'anonymous' }, 'auth.password_reset_requested', `user:${u.username}`, { ip });
     }
     return { ok: true, message: 'If an account uses this address, we sent it a link to set a new password. Check your inbox (and spam folder).' };
@@ -227,8 +247,12 @@ authApi.patch(
   requireAuth,
   wrap(async (req) => {
     const { firstName, lastName, email, currentPassword } = req.body ?? {};
-    await updateOwnProfile(req.user!, { firstName, lastName, email, currentPassword });
+    const { oldEmail } = await updateOwnProfile(req.user!, { firstName, lastName, email, currentPassword });
     audit(actorOf(req), 'auth.profile_update', `user:${req.user!.username}`, { fields: Object.keys(req.body ?? {}).filter((k) => k !== 'currentPassword') });
+    if (oldEmail) {
+      const u = userInfo(req.user!.id)!;
+      void sendMail(emailChangedMail(oldEmail, u));
+    }
     return sessionUserOf(sessionFromToken(bearerToken(req))!, bearerToken(req)!);
   }),
 );
@@ -327,8 +351,14 @@ adminApi.patch(
     assertCanManage(actor, target);
     const b = req.body ?? {};
     if (b.isSuperuser !== undefined && !!b.isSuperuser !== target.isSuperuser && !actor.isSuperuser) throw new HttpError(403, 'Only a superuser can change the superuser status.');
-    if (id === actor.id && b.isActive === false) throw new HttpError(400, 'You cannot disable your own account.');
-    if (id === actor.id && b.isSuperuser === false && target.isSuperuser) throw new HttpError(400, 'You cannot remove your own superuser status. Ask another superuser.');
+    // (Any false-like value counts: the store turns 0 / '' into false too.)
+    if (id === actor.id && b.isActive !== undefined && !b.isActive) throw new HttpError(400, 'You cannot disable your own account.');
+    if (id === actor.id && b.isSuperuser !== undefined && !b.isSuperuser && target.isSuperuser) throw new HttpError(400, 'You cannot remove your own superuser status. Ask another superuser.');
+    // Own email goes through My account, which asks for the current password.
+    const emailChange = b.email !== undefined && String(b.email).trim().toLowerCase() !== target.email.toLowerCase();
+    if (id === actor.id && emailChange) throw new HttpError(400, 'Change your own email address on My account (it asks for your current password).');
+    // Reset links go to the email address, so changing it is a credential change.
+    if (emailChange) assertCanTakeOver(actor, target);
     if (Array.isArray(b.groups)) {
       const before = new Set(target.groups.map((g) => g.id));
       assertCanGrant(actor, permsOfGroups(b.groups.map(Number).filter((g: number) => !before.has(g))), 'Adding these groups');
@@ -356,7 +386,9 @@ adminApi.post(
   requirePerm('auth.change_user'),
   wrap(async (req) => {
     const t = managed(req);
-    await setPassword(t.id, String(req.body?.password ?? ''), t.id === req.user!.id ? { exceptSessionId: req.user!.sessionId } : {});
+    if (t.id === req.user!.id) throw new HttpError(400, 'Change your own password on My account (it asks for your current password).');
+    assertCanTakeOver(req.user!, t);
+    await setPassword(t.id, String(req.body?.password ?? ''));
     audit(actorOf(req), 'auth.user_set_password', `user:${t.username}`, {});
     notifyPasswordChanged(t.id);
     return { ok: true };
@@ -381,6 +413,7 @@ adminApi.post(
   wrap((req) => {
     const t = managed(req);
     if (t.id === req.user!.id) throw new HttpError(400, 'You cannot remove your own password.');
+    assertCanTakeOver(req.user!, t);
     setUnusable(t.id);
     audit(actorOf(req), 'auth.user_set_unusable', `user:${t.username}`, {});
     return { ok: true };
@@ -434,10 +467,15 @@ adminApi.get(
   }),
 );
 
-function checkMembers(req: AuthedRequest, groupPerms: Permission[], added: number[]): void {
-  if (!added.length) return;
+/** Adding or removing members changes those users' permissions: the same rules as editing them. */
+function checkMembers(req: AuthedRequest, groupPerms: Permission[], added: number[], removed: number[] = []): void {
+  if (!added.length && !removed.length) return;
   if (!hasPerm(req.user, 'auth.change_user')) throw new HttpError(403, 'Changing group members also needs the "change users" permission.');
-  assertCanGrant(req.user!, groupPerms, 'Adding members to this group');
+  if (added.length) assertCanGrant(req.user!, groupPerms, 'Adding members to this group');
+  for (const id of [...added, ...removed]) {
+    const t = getUserRow(id);
+    if (t) assertCanManage(req.user!, t);
+  }
 }
 
 adminApi.post(
@@ -468,9 +506,12 @@ adminApi.patch(
     if (Array.isArray(b.members)) {
       const next: number[] = [...new Set<number>(b.members.map(Number))];
       const before = new Set(g.members.map((m) => m.id));
-      const changed = next.length !== before.size || next.some((m) => !before.has(m));
-      if (changed && !hasPerm(req.user, 'auth.change_user')) throw new HttpError(403, 'Changing group members also needs the "change users" permission.');
-      checkMembers(req, nextPerms, next.filter((m) => !before.has(m)));
+      checkMembers(
+        req,
+        nextPerms,
+        next.filter((m) => !before.has(m)),
+        [...before].filter((m) => !next.includes(m)),
+      );
     }
     const out = updateGroup(id, { name: b.name, description: b.description, perms: b.perms, members: b.members });
     audit(actorOf(req), 'auth.group_update', `group:${out.name}`, { perms: out.perms, members: out.members.map((m) => m.username) });
@@ -493,9 +534,11 @@ adminApi.delete(
 // ---- Email (SMTP) and site settings ----
 adminApi.get('/email', requirePerm('auth.manage_email'), wrap(() => ({ config: emailView(), urlFromEnv: siteConfig().urlFromEnv, log: emailLog(100) })));
 
+// Superuser-only: whoever controls the SMTP server or the site URL can receive or redirect
+// password reset links (including a superuser's).
 adminApi.put(
   '/email',
-  requirePerm('auth.manage_email'),
+  requireSuperuser,
   wrap((req) => {
     const b = req.body ?? {};
     if (b.site) saveSiteConfig({ siteName: b.site.siteName, siteUrl: b.site.siteUrl });

@@ -55,9 +55,14 @@ Django-style: users, groups, permissions; superusers have every permission.
   text: only scrypt hashes and SHA-256 token hashes are stored. The SMTP password is never sent
   back to the browser.
 - Keep the escalation rules in server/accounts/routes.ts: non-superusers can only grant what they
-  have, cannot touch superusers, cannot disable / delete / un-superuser themselves; the last
+  have, cannot touch superusers, cannot change the password / email of a user with permissions
+  they lack (`assertCanTakeOver`), and change their own password / email only on My account
+  (current password required); nobody disables / deletes / un-superusers themselves; the last
   active superuser stays.
-- Password reset answers must not reveal whether an email address has an account.
+- Changing SMTP or the site URL is superuser-only: whoever controls them receives reset links.
+- Sign-in, password reset and lockout answers must not reveal whether an account exists.
+- Never log what was typed into the sign-in form (people type passwords into the username box).
+- WebSockets sign in with a first message `{type: 'auth', token}`; never put tokens in URLs.
 - After changing accounts code run `npm run test:accounts` (throwaway database in the temp
   folder, emails captured in memory, a local fake SMTP server; no training, no real data).
 

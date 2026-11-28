@@ -2,7 +2,7 @@
 // written to the audit log (who, what, when).
 
 import express, { type Response } from 'express';
-import { CLASS_PROPS, FLEET_IDS, QUALITY_DIMENSIONS } from '../shared/constants';
+import { CLASS_PROPS, FLEET_IDS, hasPerm, QUALITY_DIMENSIONS } from '../shared/constants';
 import { adminApi, authApi } from './accounts/routes';
 import { getTown } from '../shared/town';
 import { approveModel, forceTrigger, getLoopState, manualTraining, noteDeploymentStarted } from './ai/selftrain';
@@ -328,9 +328,11 @@ api.post(
   wrap((req) => {
     const id = /^\d+$/.test(pid(req)) ? getModel(Number(pid(req)))?.version : pid(req);
     if (!id) throw new Error('Model not found');
-    const { deploy } = req.body ?? {};
+    const deployNow = req.body?.deploy !== false;
+    // Approving is not deploying: starting the OTA rollout also needs the deploy permission.
+    if (deployNow && !hasPerm(req.user, 'deploy')) throw Object.assign(new Error('Starting the OTA rollout needs the "Deploy OTA updates" permission. Approve without starting the rollout, or ask someone who can deploy.'), { status: 403 });
     // The named Safety Reviewer is the signed-in account.
-    return approveModel(id, actorOf(req).name, actorOf(req), deploy !== false);
+    return approveModel(id, actorOf(req).name, actorOf(req), deployNow);
   }),
 );
 api.post(

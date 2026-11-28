@@ -97,7 +97,10 @@ export function validateSmtp(c: Partial<SmtpConfig>): SmtpConfig {
   return { host, port, secure: !!c.secure, user: String(c.user ?? '').trim(), password: String(c.password ?? ''), from };
 }
 
-/** Save the in-app SMTP settings. An empty password keeps the saved one. */
+/**
+ * Save the in-app SMTP settings. An empty password keeps the saved one only while the server,
+ * port and username stay the same; otherwise the saved password would be sent to a new server.
+ */
 export function saveSmtp(c: Partial<SmtpConfig> | null): void {
   if (envSmtp()) throw new Error('SMTP is set by environment variables (SMTP_HOST ...). Change it there.');
   if (!c) {
@@ -106,7 +109,8 @@ export function saveSmtp(c: Partial<SmtpConfig> | null): void {
     return;
   }
   const prev = dbSmtp();
-  const next = validateSmtp({ ...c, password: c.password ? c.password : (prev?.password ?? '') });
+  const sameServer = !!prev && prev.host === String(c.host ?? '').trim() && prev.port === Number(c.port ?? 587) && prev.user === String(c.user ?? '').trim();
+  const next = validateSmtp({ ...c, password: c.password ? c.password : sameServer ? prev!.password : '' });
   kvSet('email_config', next);
   transporter = null;
 }
@@ -272,6 +276,15 @@ export function passwordChangedMail(u: { email: string; username: string; name: 
   const text = `Hello ${u.name},\n\nThe password of the account "${u.username}" was changed (${when}). Other signed-in devices were signed out.\n\nIf this was not you, reset your password now: ${site.siteUrl}/forgot-password\nand tell an administrator.\n`;
   const html = layout('Your password was changed', `<p>Hello ${esc(u.name)},</p><p>The password of the account <b>${esc(u.username)}</b> was changed (${esc(when)}). Other signed-in devices were signed out.</p><p>If this was not you, <a href="${esc(site.siteUrl)}/forgot-password">reset your password now</a> and tell an administrator.</p>`);
   return { to: u.email, subject, text, html, kind: 'password_changed' };
+}
+
+/** Sent to the OLD address when an account's email changes. */
+export function emailChangedMail(oldEmail: string, u: { username: string; name: string; email: string }): Mail {
+  const site = siteConfig();
+  const subject = `The email address of your ${site.siteName} account was changed`;
+  const text = `Hello ${u.name},\n\nThe email address of the account "${u.username}" was changed from this address to ${u.email}. Password reset links now go to the new address.\n\nIf this was not you, tell an administrator now.\n`;
+  const html = layout('Your email address was changed', `<p>Hello ${esc(u.name)},</p><p>The email address of the account <b>${esc(u.username)}</b> was changed from this address to <b>${esc(u.email)}</b>. Password reset links now go to the new address.</p><p>If this was not you, tell an administrator now.</p>`);
+  return { to: oldEmail, subject, text, html, kind: 'email_changed' };
 }
 
 export function testMail(to: string, by: string): Mail {

@@ -46,12 +46,17 @@ async function main() {
   initMapService();
   const app = express();
   app.disable('x-powered-by');
-  // Behind a reverse proxy (nginx, a cloud load balancer) set TRUST_PROXY=1 so rate limits see the real client IP.
-  if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
+  // Client IPs (rate limits, sessions, audit): by default trust X-Forwarded-For only from this
+  // machine (the Vite dev proxy forwards it), so classmates are not all "127.0.0.1". Behind
+  // nginx / a load balancer on another host, set TRUST_PROXY=1 (or its address).
+  const tp = process.env.TRUST_PROXY?.trim();
+  app.set('trust proxy', tp ? (/^\d+$/.test(tp) ? Number(tp) : tp === 'true' ? true : tp) : 'loopback');
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    // Other sites get only our origin, never the path (reset / invite tokens stay private).
+    // Not "no-referrer": OpenStreetMap blocks map tiles requested without a Referer (HTTP 403).
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
   app.use(express.json({ limit: '5mb' }));

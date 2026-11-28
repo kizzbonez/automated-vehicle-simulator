@@ -2,7 +2,7 @@
 // optionally, the default groups, demo accounts, site URL and SMTP settings.
 
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { EMAIL_RE, USERNAME_RE } from '../../../../shared/accounts';
+import { EMAIL_RE, passwordProblems, USERNAME_RE } from '../../../../shared/accounts';
 import { DEFAULT_GROUPS, DEMO_ACCOUNTS } from '../../../../shared/constants';
 import { AuthShell, FormError, FormNotice, Label, passwordOk, PasswordInput, PasswordRules, SubmitButton, TextInput } from '../../components/auth/AuthShell';
 import { cx } from '../../components/ui';
@@ -73,7 +73,9 @@ export default function Setup() {
 
   const adminValid = USERNAME_RE.test(admin.username.trim()) && EMAIL_RE.test(admin.email.trim()) && passwordOk(password, confirm, admin);
   const smtpValid = !useSmtp || (smtp.host.trim() && smtp.port > 0 && EMAIL_RE.test(smtp.from.match(/<([^>]+)>/)?.[1] ?? smtp.from.trim()));
-  const demoValid = !demo || passwordOk(demoPassword, demoPassword, {});
+  // The server checks the demo password against every demo account's names, so check the same here.
+  const demoClash = DEMO_ACCOUNTS.some((d) => passwordProblems(demoPassword, { username: d.username, firstName: d.firstName, lastName: d.lastName }).length > 0);
+  const demoValid = !demo || (passwordOk(demoPassword, demoPassword, {}) && !demoClash);
 
   const finish = () =>
     run(async () => {
@@ -243,6 +245,9 @@ export default function Setup() {
             </Label>
             <PasswordInput id="demopw" value={demoPassword} onChange={setDemoPassword} autoComplete="new-password" />
             <PasswordRules password={demoPassword} />
+            <p className={cx('mt-1 text-xs', demoPassword && demoClash ? 'text-red-700' : 'text-slate-500')}>
+              {demoPassword && demoClash ? '✗ ' : ''}Must not contain the demo names: {DEMO_ACCOUNTS.map((d) => `${d.username}, ${d.firstName}, ${d.lastName}`).join(', ')}.
+            </p>
           </div>
         )}
         <Nav back={() => go(2)} disabled={!demoValid} />

@@ -4,11 +4,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AuthShell, FormError, Label, passwordOk, PasswordInput, PasswordRules, SubmitButton } from '../../components/auth/AuthShell';
 import { api } from '../../lib/api';
+import { setUser, useLive } from '../../lib/store';
 
 type TokenInfo = { valid: boolean; purpose?: 'reset' | 'invite'; username?: string; firstName?: string; email?: string };
 
-export default function ResetPassword({ invite }: { invite?: boolean }) {
-  const { token = '' } = useParams();
+export default function ResetPassword({ invite, token: tokenProp }: { invite?: boolean; token?: string }) {
+  const params = useParams();
+  const token = tokenProp ?? params.token ?? '';
   const nav = useNavigate();
   const [info, setInfo] = useState<TokenInfo | null>(null);
   const [password, setPassword] = useState('');
@@ -34,6 +36,8 @@ export default function ResetPassword({ invite }: { invite?: boolean }) {
     setError(null);
     try {
       const r = await api('/auth/password/reset/confirm', { body: { token, password } });
+      // A reset signs out every session; if this browser was signed in, forget it too.
+      if (useLive.getState().user) setUser(null);
       nav('/login', { replace: true, state: { username: r.username, notice: isInvite ? 'Your password is set. Sign in to start.' : 'Your password was changed. Sign in with the new password.' } });
     } catch (err: any) {
       setError(err.message);

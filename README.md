@@ -75,21 +75,27 @@ Accounts work like Django's auth system: **users**, **groups** and **permissions
 | **Operator** | acknowledge / resolve alerts, edit alert rules, faults, scenarios, dispatch vehicles |
 | **Data Steward** | decide on quarantined records, import CSV, faults, scenarios |
 | **ML Engineer / Safety Reviewer** | alerts, CSV import, train, approve models (named reviewer), deploy OTA and roll back, settings, bundles, faults, scenarios, dispatch |
-| **Account Administrator** | view / add / change / delete users and groups, manage email settings (cannot create superusers) |
+| **Account Administrator** | view / add / change / delete users and groups, view the email settings and log (cannot create or change superusers, change SMTP or the site URL, or change the password / email of accounts that have more permissions) |
 
 **Demo accounts** (optional in the setup, one shared password you choose): `operator` (Olivia Reyes, Operator), `steward` (Dana Santos, Data Steward), `reviewer` (Sam Cruz, ML Engineer / Safety Reviewer).
 
-**Signing in:** username or email + password. *Keep me signed in* keeps the session after the browser closes (default 30 days without activity; otherwise 12 hours, and only in that window, so two windows can use different accounts). After 5 wrong passwords in a row the account is locked for 15 minutes (a password reset or an admin unlocks it); each device / IP is also rate-limited. All these times and limits are defaults you can change in `.env`.
+**Signing in:** username or email + password. *Keep me signed in* keeps the session after the browser closes (default 30 days without activity; otherwise 12 hours, and only in that window, so two windows can use different accounts). After 5 wrong passwords in a row the account is locked for 15 minutes (a password reset, an admin or `npm run manage -- unlock` unlocks it). Unknown usernames get exactly the same answers, so the sign-in page does not reveal who has an account. Each device / IP may also make at most 20 failed sign-ins per 10 minutes (successful ones do not count; in `npm run dev` the Vite proxy passes each classmate's own address). An open dashboard keeps its session alive; a session that expires or is ended anywhere (also from the terminal) disconnects within a minute. All these times and limits are defaults you can change in `.env`.
 
 **Passwords** are stored as salted scrypt hashes. Rules (checked live in the form and again on the server): at least 8 characters, not only numbers, not a common password, not similar to the username, name or email.
 
 **Forgot password:** *Sign in → Forgot password?* sends a single-use link (valid 2 hours) to the account's email. The answer is the same whether or not the address has an account. Using the link sets the new password, unlocks the account, signs out every device and sends a "your password was changed" notice.
 
-**Accounts → Users** (permission *View users*): search and filter; add a user and **send an invite** (the user chooses a password from a 7-day link) or set a password; change details, active / superuser status, groups and direct permissions; email a reset link; set a password; unlock; sign the user out everywhere; remove the password; delete. **Accounts → Groups**: name, description, permissions, members. **Accounts → Email (SMTP)**: site URL for links, SMTP server (or read-only when set in `.env`), connection check, test email and the email log.
+**Accounts → Users** (permission *View users*): search and filter; add a user and **send an invite** (the user chooses a password from a 7-day link) or set a password; change details, active / superuser status, groups and direct permissions; email a reset link; set a password; unlock; sign the user out everywhere; remove the password; delete. **Accounts → Groups**: name, description, permissions, members. **Accounts → Email (SMTP)**: site URL for links, SMTP server (or read-only when set in `.env`), connection check, test email and the email log. Only **superusers** can change the SMTP server or the site URL, because whoever controls them can receive or redirect password reset links; changing the server also drops the saved SMTP password.
 
-**Safety rules for admins who are not superusers:** they can only give permissions they have themselves (directly, through a group, or by adding members to a group), cannot create or change superusers, and cannot disable, delete or un-superuser their own account. The last active superuser cannot be removed.
+**Safety rules for admins who are not superusers:**
+* They can only give permissions they have themselves (directly, through a group, or by adding members to a group).
+* They cannot create or change superusers.
+* They cannot change the **password or email** of a user who has permissions they lack (that would let them sign in as that user); they can still email that user a reset link to the user's own address.
+* Their own password and email change only on *My account*, which asks for the current password; they cannot disable, delete or un-superuser their own account.
+* The last active superuser cannot be removed.
+* Approving a model (*Safety Reviewer*) starts the OTA rollout only if the reviewer also has the *Deploy* permission.
 
-**My account** (user menu, top right): change name and email (the email needs the current password), change the password (other devices are signed out), see where you are signed in and sign out other devices, and see your groups and permissions. When an admin changes your groups, the dashboard picks up the new permissions immediately; when your account is disabled or your sessions are ended, the dashboard and its live connection sign out.
+**My account** (user menu, top right): change name and email (the email needs the current password, and the old address gets a notice), change the password (other devices are signed out; wrong current passwords are throttled), see where you are signed in and sign out other devices, and see your groups and permissions. When an admin changes your groups, the dashboard picks up the new permissions immediately; when your account is disabled or your sessions are ended, the dashboard and its live connection sign out.
 
 **Email (SMTP):** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` and `APP_URL` in `.env` (see `.env.example`; Gmail needs an App Password), or enter them on the setup page / *Accounts → Email*. Without SMTP every email (with its link) is printed in the server terminal.
 
@@ -278,7 +284,7 @@ SQLite (`data/av_platform.sqlite`, WAL mode) tables: `vehicles`, `events`, `qual
 
 ## 11. API
 
-All endpoints except `/api/health`, `/api/auth/status`, `/api/auth/setup*`, `/api/auth/login` and `/api/auth/password/reset*` need `Authorization: Bearer <token>` (the token from sign-in). The WebSocket `/ws` needs `?token=<token>`. For the platform endpoints below the accounts rows, the last column names the default groups that have the needed permission (superusers can do everything).
+All endpoints except `/api/health`, `/api/auth/status`, `/api/auth/setup*`, `/api/auth/login` and `/api/auth/password/reset*` need `Authorization: Bearer <token>` (the token from sign-in). The WebSocket `/ws` must send `{"type":"auth","token":"<token>"}` as its first message (within 5 s; the token is not put in the URL, so it never lands in proxy logs). For the platform endpoints below the accounts rows, the last column names the default groups that have the needed permission (superusers can do everything).
 
 | Method & path | Purpose | Permission |
 |---|---|---|
@@ -293,7 +299,7 @@ All endpoints except `/api/health`, `/api/auth/status`, `/api/auth/setup*`, `/ap
 | `POST /api/admin/users/:id/password` · `/send-reset` · `/unlock` · `/logout-all` · `/set-unusable` | Set password, email reset / invite link, unlock, end sessions, remove password | auth.change_user |
 | `GET/POST /api/admin/groups` · `GET/PATCH/DELETE /api/admin/groups/:id` | Groups with permissions and members | auth.*_group |
 | `GET /api/admin/permissions` | The permission registry | signed in |
-| `GET/PUT /api/admin/email` · `POST /api/admin/email/test` · `/verify` | Site URL, SMTP settings, test email, connection check, email log | auth.manage_email |
+| `GET/PUT /api/admin/email` · `POST /api/admin/email/test` · `/verify` | View settings and log, test email, connection check (`GET`, `test`, `verify`); change SMTP / site URL (`PUT`) | auth.manage_email; `PUT` superuser only |
 | `GET /api/bootstrap` | Initial dashboard snapshot | any |
 | `POST /api/import-csv` | Import CSV (text body or `{csv, filename}`; empty body = seed CSV) | Data Steward, ML Engineer |
 | `GET /api/events` | Events (`vehicle`, `decision`, `quality`, `source`, `since`, `limit`) | any |
@@ -372,7 +378,7 @@ All endpoints except `/api/health`, `/api/auth/status`, `/api/auth/setup*`, `/ap
 * The "ground truth" expert driver labels data in hindsight; in reality labels come from human annotators and outcomes.
 * Package signing uses a key held by the server; in reality keys live in an HSM and vehicles hold only public keys in secure storage.
 * Time compression: soak windows, shadow and canary phases last seconds instead of hours or days so they fit in a class demo.
-* Accounts follow common good practice (scrypt hashes, hashed single-use tokens, lockout, rate limits, setup code), but the platform has had no security audit, has no two-factor authentication, and keeps the session token in browser storage. Serve it over HTTPS (behind a reverse proxy with `TRUST_PROXY=1`) if anyone other than you can reach it.
+* Accounts follow common good practice (scrypt hashes, hashed single-use tokens, lockout, rate limits, setup code), but the platform has had no security audit, has no two-factor authentication, keeps the session token in browser storage, and shows the audit log (including sign-in IP addresses) to every signed-in user. Serve it over HTTPS (behind a reverse proxy with `TRUST_PROXY=1`) if anyone other than you can reach it.
 
 ---
 

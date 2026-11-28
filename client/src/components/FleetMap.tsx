@@ -34,7 +34,7 @@ export default function FleetMap({ vehicles, height = 520, focus }: { vehicles: 
   return (
     <div className="relative overflow-hidden rounded-xl ring-1 ring-slate-200" style={{ height }}>
       <MapContainer center={center} zoom={focus ? 16 : 12} style={{ height: '100%', width: '100%' }} scrollWheelZoom>
-        <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+        <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" referrerPolicy="strict-origin-when-cross-origin" />
         {!focus && <FitOnce vehicles={vehicles} />}
         {vehicles.map((v) => (
           <Polyline key={`t-${v.id}`} positions={trails.current[v.id] ?? []} pathOptions={{ color: '#0f172a', weight: 2, opacity: 0.35 }} />

@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
-import { DEMO_USERS, DISCLAIMER, ROLE_LABELS } from '../../../shared/constants';
-import { api } from '../lib/api';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { DISCLAIMER, hasPerm, type Permission } from '../../../shared/constants';
+import { signOut } from '../lib/api';
 import { STAGE_LABEL } from '../lib/format';
-import { setUser, useLive } from '../lib/store';
+import { useLive } from '../lib/store';
 import Toasts from './Toasts';
 import { cx, useNow } from './ui';
 
-const NAV: { group: string; items: { to: string; label: string; icon: string; badge?: 'alerts' | 'approval' }[] }[] = [
+const NAV: { group: string; items: { to: string; label: string; icon: string; badge?: 'alerts' | 'approval'; perm?: Permission }[] }[] = [
   {
     group: 'Monitor',
     items: [
@@ -42,7 +42,17 @@ const NAV: { group: string; items: { to: string; label: string; icon: string; ba
       { to: '/audit', label: 'Audit Log', icon: '☰' },
     ],
   },
+  {
+    group: 'Accounts',
+    items: [
+      { to: '/admin/users', label: 'Users', icon: '☺', perm: 'auth.view_user' },
+      { to: '/admin/groups', label: 'Groups', icon: '⚑', perm: 'auth.view_group' },
+      { to: '/admin/email', label: 'Email (SMTP)', icon: '✉', perm: 'auth.manage_email' },
+    ],
+  },
 ];
+
+const ACCOUNT_ITEM = { to: '/account', label: 'My account', icon: '☺' };
 
 function LiveIndicator() {
   const now = useNow(250);
@@ -71,37 +81,43 @@ function LiveIndicator() {
   );
 }
 
+function roleText(u: { isSuperuser: boolean; groups: string[] }): string {
+  return u.isSuperuser ? 'Superuser' : u.groups.join(', ') || 'No group';
+}
+
 function UserMenu() {
   const user = useLive((s) => s.user)!;
   const [open, setOpen] = useState(false);
-  const switchTo = async (username: string) => {
-    const u = await api('/login', { body: { username } });
-    setUser(u);
-    setOpen(false);
-  };
+  const initials = user.name.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase();
   return (
     <div className="relative">
-      <button onClick={() => setOpen(!open)} className="flex items-center gap-2 rounded-xl px-2 py-1 hover:bg-slate-100">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-brand-600 text-xs font-bold text-white">{user.name.split(' ').map((p) => p[0]).join('').slice(0, 2)}</span>
-        <span className="hidden text-left sm:block">
-          <span className="block text-sm leading-tight font-semibold text-slate-900">{user.name}</span>
-          <span className="block text-[11px] leading-tight text-slate-500">{ROLE_LABELS[user.role]}</span>
+      <button onClick={() => setOpen(!open)} className="flex items-center gap-2 rounded-xl px-2 py-1 hover:bg-slate-100" aria-haspopup="menu" aria-expanded={open}>
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-brand-600 text-xs font-bold text-white">{initials}</span>
+        <span className="hidden max-w-[14rem] text-left sm:block">
+          <span className="block truncate text-sm leading-tight font-semibold text-slate-900">{user.name}</span>
+          <span className="block truncate text-[11px] leading-tight text-slate-500">{roleText(user)}</span>
         </span>
       </button>
       {open && (
-        <div className="absolute right-0 z-[1100] mt-2 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl" onMouseLeave={() => setOpen(false)}>
-          <div className="px-2 py-1 text-[11px] font-semibold text-slate-500 uppercase">Switch demo role</div>
-          {DEMO_USERS.map((u) => (
-            <button key={u.username} onClick={() => switchTo(u.username)} className={cx('flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-sm hover:bg-slate-50', u.role === user.role && 'bg-brand-50')}>
-              <span>
-                <span className="block font-semibold">{u.name}</span>
-                <span className="block text-xs text-slate-500">{ROLE_LABELS[u.role]}</span>
-              </span>
-              {u.role === user.role && <span className="text-brand-700">✓</span>}
-            </button>
-          ))}
-          <button onClick={() => setUser(null)} className="mt-1 w-full rounded-lg px-2 py-2 text-left text-sm text-red-700 hover:bg-red-50">
-            Log out
+        <div role="menu" className="absolute right-0 z-[1100] mt-2 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl" onMouseLeave={() => setOpen(false)}>
+          <div className="border-b border-slate-100 px-2 pt-1 pb-2">
+            <div className="truncate text-sm font-semibold text-slate-900">{user.name}</div>
+            <div className="truncate text-xs text-slate-500">
+              {user.username}
+              {user.email ? ` · ${user.email}` : ''}
+            </div>
+            <div className="mt-1 truncate text-[11px] text-slate-500">{roleText(user)}</div>
+          </div>
+          <Link role="menuitem" to="/account" onClick={() => setOpen(false)} className="mt-1 block rounded-lg px-2 py-2 text-sm text-slate-800 hover:bg-slate-50">
+            My account
+          </Link>
+          {hasPerm(user, 'auth.view_user') && (
+            <Link role="menuitem" to="/admin/users" onClick={() => setOpen(false)} className="block rounded-lg px-2 py-2 text-sm text-slate-800 hover:bg-slate-50">
+              Users & groups
+            </Link>
+          )}
+          <button role="menuitem" onClick={() => void signOut()} className="mt-1 w-full rounded-lg px-2 py-2 text-left text-sm text-red-700 hover:bg-red-50">
+            Sign out
           </button>
         </div>
       )}
@@ -115,8 +131,12 @@ export default function Layout({ children }: { children: ReactNode }) {
   const stage = useLive((s) => s.selftrain?.stage);
   const boot = useLive((s) => s.boot);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const all = NAV.flatMap((g) => g.items);
-  const current = all.find((i) => (i.to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(i.to.split('/').slice(0, 2).join('/')))) ?? all[0];
+  const user = useLive((s) => s.user);
+  // Only show what this user may open (sections with nothing left are hidden).
+  const nav = NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.perm || hasPerm(user, i.perm)) })).filter((g) => g.items.length);
+  const all = [...NAV.flatMap((g) => g.items), ACCOUNT_ITEM];
+  const prefix = (to: string) => (to.startsWith('/admin/') ? to : `/${to.split('/')[1]}`);
+  const current = all.find((i) => (i.to === '/' ? loc.pathname === '/' : loc.pathname === prefix(i.to) || loc.pathname.startsWith(`${prefix(i.to)}/`))) ?? all[0];
 
   const sidebar = (
     <nav className="flex h-full flex-col">
@@ -128,7 +148,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         </div>
       </div>
       <div className="flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-        {NAV.map((g) => (
+        {nav.map((g) => (
           <div key={g.group}>
             <div className="px-3 pb-1.5 text-[10.5px] font-bold tracking-wider text-slate-400 uppercase">{g.group}</div>
             {g.items.map((i) => (

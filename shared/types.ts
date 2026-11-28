@@ -1,6 +1,6 @@
 // Types exchanged between the server and the dashboard over REST and WebSocket.
 
-import type { Decision, QualityAction, QualityDimension, QualityStatus, Role } from './constants';
+import type { Decision, QualityAction, QualityDimension, QualityStatus } from './constants';
 
 export type Health = 'ok' | 'warn' | 'fail';
 
@@ -362,7 +362,7 @@ export interface VehicleControls {
   gear: 'P' | 'R' | 'N' | 'D';
   signal: 'left' | 'right' | null;
   /** Who is in control this frame. */
-  mode: 'ai' | 'ai_minimal_risk' | 'ai_emergency' | 'path_b' | 'operator' | 'ai_off' | 'incident' | 'parking';
+  mode: 'ai' | 'code' | 'ai_minimal_risk' | 'ai_emergency' | 'path_b' | 'operator' | 'ai_off' | 'incident' | 'parking';
   modeLabel: string;
   speedLimit: number;
   maneuver: string;
@@ -485,12 +485,7 @@ export interface RlEpisode {
   at: number;
 }
 
-export interface SessionUser {
-  username: string;
-  name: string;
-  role: Role;
-  token: string;
-}
+export type { SessionUser } from './accounts';
 
 export interface WsMessage<T = unknown> {
   channel: string;

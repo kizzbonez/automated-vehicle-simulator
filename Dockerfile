@@ -23,6 +23,8 @@ COPY package.json tsconfig.json ./
 COPY server ./server
 COPY shared ./shared
 COPY seed ./seed
+# Account commands: docker compose exec av-platform npm run createsuperuser
+COPY scripts ./scripts
 EXPOSE 3000
 VOLUME ["/app/data"]
 CMD ["node", "--import", "tsx", "server/index.ts"]

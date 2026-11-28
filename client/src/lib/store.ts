@@ -2,6 +2,7 @@
 // read slices with selectors so only the parts that change re-render.
 
 import { create } from 'zustand';
+import type { AuthStatus } from '../../../shared/accounts';
 import type { Settings } from '../../../shared/settings';
 import type {
   AlertRecord,
@@ -67,6 +68,8 @@ export interface LiveState {
   lastMessageAt: number;
   boot: { phase: string; message: string };
   user: SessionUser | null;
+  /** Setup needed / site name / email configured (loaded before sign-in). */
+  authStatus: AuthStatus | null;
   fleet: VehicleStatus[];
   simTime: string;
   eps: number;
@@ -93,9 +96,15 @@ export interface LiveState {
   parking: ParkingState | null;
 }
 
+// "Remember me" sessions are kept in localStorage; others only for this browser tab session.
+const USER_KEY = 'av-session';
 const savedUser = (() => {
   try {
-    return JSON.parse(localStorage.getItem('av-user') || 'null') as SessionUser | null;
+    localStorage.removeItem('av-user'); // old demo-role login
+    // This window's own session wins, so two windows can be signed in as different users.
+    const raw = sessionStorage.getItem(USER_KEY) ?? localStorage.getItem(USER_KEY);
+    const u = raw ? (JSON.parse(raw) as SessionUser) : null;
+    return u && typeof u.token === 'string' && Array.isArray(u.perms) ? u : null;
   } catch {
     return null;
   }
@@ -106,6 +115,7 @@ export const useLive = create<LiveState>(() => ({
   lastMessageAt: 0,
   boot: { phase: 'starting', message: 'Connecting...' },
   user: savedUser,
+  authStatus: null,
   fleet: [],
   simTime: '',
   eps: 0,
@@ -140,8 +150,22 @@ export function pushToast(t: Omit<Toast, 'id'>): void {
 }
 
 export function setUser(u: SessionUser | null): void {
-  if (u) localStorage.setItem('av-user', JSON.stringify(u));
-  else localStorage.removeItem('av-user');
+  const prev = useLive.getState().user;
+  try {
+    if (u?.remember) {
+      localStorage.setItem(USER_KEY, JSON.stringify(u));
+      sessionStorage.removeItem(USER_KEY);
+    } else if (u) {
+      // Not remembered: only this window keeps it (another window's remembered account stays).
+      sessionStorage.setItem(USER_KEY, JSON.stringify(u));
+    } else {
+      sessionStorage.removeItem(USER_KEY);
+      const shared = localStorage.getItem(USER_KEY);
+      if (shared && prev && (JSON.parse(shared) as SessionUser).token === prev.token) localStorage.removeItem(USER_KEY);
+    }
+  } catch {
+    /* storage blocked: the session still works until the tab closes */
+  }
   useLive.setState({ user: u });
 }
 

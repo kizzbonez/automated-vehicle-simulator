@@ -299,7 +299,7 @@ class Fleet {
   requestParking(vid: string, actor: Actor, lotId?: number): string {
     const st = this.states.get(vid);
     if (!st) throw new Error('Unknown vehicle');
-    if (this.effectiveFaults(vid).aiModelOff) throw new Error(`${vid} has its AI model switched off: nothing can drive it.`);
+    if (this.effectiveFaults(vid).aiModelOff && !getSettings().driving.codeAssist) throw new Error(`${vid} has its AI model switched off: nothing can drive it.`);
     if (st.parking) throw new Error(`${vid} is already ${st.parking.session ? 'in' : 'heading to'} ${st.parking.lot.name}.`);
     if (this.effectiveFaults(vid).offline) throw new Error(`${vid} is offline.`);
     const lots = townLots(getTown());
@@ -506,6 +506,8 @@ class Fleet {
       const modelVersion = this.canary && this.canary.vehicle === st.def.id ? this.canary.version : st.installedModel;
       agent.model = activeModel(modelVersion);
       agent.shadow = this.shadowVersion ? activeModel(this.shadowVersion) : null;
+      // Code assist: the rule-based driver is at the controls; otherwise the AI driver network.
+      agent.driver = s.driving.codeAssist ? 'instructor' : 'model';
       if (!st.parking && s.parking.autoPark && now >= st.nextAutoParkAt && !st.scenario && !agent.faults.offline && !agent.faults.aiModelOff) {
         try {
           this.requestParking(st.def.id, { name: 'auto-park schedule', role: 'system' });

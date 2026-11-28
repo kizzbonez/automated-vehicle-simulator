@@ -25,9 +25,13 @@ export default function AiDriverPanel({ vehicleId }: { vehicleId: string }) {
     ['LiDAR 360°', nearest !== null ? `nearest ${nearest.toFixed(1)} m at ${nearestK * 30}°` : '-'],
     ['Forecasts', `${ai.objects.length} road user${ai.objects.length === 1 ? '' : 's'} tracked`],
   ];
+  // Code assist: the network is not in control, so only show what the car actually does.
+  const code = ai.driver === 'instructor';
+  const shown = code ? rows.filter(([k]) => k === 'Steering' || k === 'Pedals' || k === 'LiDAR 360°') : rows;
   return (
     <div className="space-y-1.5 text-sm">
-      {rows.map(([k, v]) => (
+      {code && <div className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900 ring-1 ring-sky-200"><b>Code assist driving:</b> rule-based code steers and works the pedals. The AI driver network is not in control; the AI perception model still decides proceed / slow / brake.</div>}
+      {shown.map(([k, v]) => (
         <div key={k} className={cx('flex items-center justify-between gap-3 border-b border-slate-100 pb-1.5 last:border-0')}>
           <span className="text-slate-500">{k}</span>
           <span className="text-right text-slate-900 tabular">{v}</span>

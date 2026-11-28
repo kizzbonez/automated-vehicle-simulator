@@ -6,6 +6,10 @@ services:
     container_name: av-fleet-ai-monitoring
     ports:
       - "3000:3000"
+    # SMTP, APP_URL, SETUP_CODE, ... from .env (optional; see .env.example)
+    env_file:
+      - path: .env
+        required: false
     environment:
       - NODE_ENV=production
       - PORT=3000

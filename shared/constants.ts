@@ -147,39 +147,68 @@ export const ACTION_SEVERITY: Record<QualityAction, number> = { correct: 1, inve
 /** pass = clean; corrected = auto-fixed and clean; the rest never reach the model or training data. */
 export type QualityStatus = 'pass' | 'corrected' | 'investigate' | 'quarantine' | 'reject';
 
-export const ROLES = ['operator', 'data_steward', 'ml_engineer'] as const;
-export type Role = (typeof ROLES)[number];
-export const ROLE_LABELS: Record<Role, string> = {
-  operator: 'Operator',
-  data_steward: 'Data Steward',
-  ml_engineer: 'ML Engineer / Safety Reviewer',
-};
-
+/**
+ * Permission registry (like Django's auth permissions). Users get permissions through their
+ * groups and through permissions given to them directly; superusers have all of them.
+ * Viewing the dashboards only needs an active account; permissions gate the actions.
+ */
 export const PERMISSIONS = {
-  'alerts.ack': ['operator', 'ml_engineer'],
-  'alerts.rules': ['operator', 'ml_engineer'],
-  'quarantine.decide': ['data_steward'],
-  'csv.import': ['data_steward', 'ml_engineer'],
-  train: ['ml_engineer'],
-  'models.approve': ['ml_engineer'],
-  deploy: ['ml_engineer'],
-  'settings.edit': ['ml_engineer'],
-  bundle: ['ml_engineer'],
-  faults: ['operator', 'data_steward', 'ml_engineer'],
-  scenarios: ['operator', 'data_steward', 'ml_engineer'],
+  'alerts.ack': { app: 'Alerts', label: 'Acknowledge and resolve alerts' },
+  'alerts.rules': { app: 'Alerts', label: 'Edit alert rules and thresholds' },
+  'quarantine.decide': { app: 'Data quality', label: 'Decide on quarantined records' },
+  'csv.import': { app: 'Data quality', label: 'Import CSV data' },
+  train: { app: 'Models', label: 'Start training runs' },
+  'models.approve': { app: 'Models', label: 'Approve model candidates (Safety Reviewer)' },
+  deploy: { app: 'Models', label: 'Deploy OTA updates and roll back' },
+  'settings.edit': { app: 'Platform', label: 'Edit platform settings' },
+  bundle: { app: 'Platform', label: 'Export and import bundles' },
+  faults: { app: 'Demo control', label: 'Inject faults' },
+  scenarios: { app: 'Demo control', label: 'Run scenarios' },
   /** Send a vehicle somewhere: parking, pickup / drop-off trips. */
-  dispatch: ['operator', 'ml_engineer'],
-} satisfies Record<string, Role[]>;
+  dispatch: { app: 'Demo control', label: 'Dispatch vehicles (parking, trips)' },
+  'auth.view_user': { app: 'Accounts', label: 'View users' },
+  'auth.add_user': { app: 'Accounts', label: 'Add users and send invites' },
+  'auth.change_user': { app: 'Accounts', label: 'Change users (details, groups, passwords, sessions)' },
+  'auth.delete_user': { app: 'Accounts', label: 'Delete users' },
+  'auth.view_group': { app: 'Accounts', label: 'View groups' },
+  'auth.add_group': { app: 'Accounts', label: 'Add groups' },
+  'auth.change_group': { app: 'Accounts', label: 'Change groups and their permissions' },
+  'auth.delete_group': { app: 'Accounts', label: 'Delete groups' },
+  'auth.manage_email': { app: 'Accounts', label: 'Manage email (SMTP) settings and view the email log' },
+} as const satisfies Record<string, { app: string; label: string }>;
 export type Permission = keyof typeof PERMISSIONS;
+export const PERMISSION_CODES = Object.keys(PERMISSIONS) as Permission[];
 
-export function can(role: Role | undefined | null, perm: Permission): boolean {
-  return !!role && (PERMISSIONS[perm] as readonly Role[]).includes(role);
+export function isPermission(p: unknown): p is Permission {
+  return typeof p === 'string' && Object.prototype.hasOwnProperty.call(PERMISSIONS, p);
 }
 
-export const DEMO_USERS: { username: string; name: string; role: Role }[] = [
-  { username: 'operator', name: 'Olivia Reyes', role: 'operator' },
-  { username: 'steward', name: 'Dana Santos', role: 'data_steward' },
-  { username: 'reviewer', name: 'Sam Cruz', role: 'ml_engineer' },
+/** Does this user have the permission? Superusers have every permission. */
+export function hasPerm(user: { isSuperuser: boolean; perms: readonly string[] } | null | undefined, perm: Permission): boolean {
+  return !!user && (user.isSuperuser || user.perms.includes(perm));
+}
+
+/** Groups created by the first-time setup (the platform's three demo roles + account admins). */
+export const DEFAULT_GROUPS: { name: string; description: string; perms: Permission[] }[] = [
+  { name: 'Operator', description: 'Monitor the live fleet, handle alerts, run scenarios and faults, dispatch vehicles.', perms: ['alerts.ack', 'alerts.rules', 'faults', 'scenarios', 'dispatch'] },
+  { name: 'Data Steward', description: 'Decide on quarantined records and import CSV data.', perms: ['quarantine.decide', 'csv.import', 'faults', 'scenarios'] },
+  {
+    name: 'ML Engineer / Safety Reviewer',
+    description: 'Retrain, approve candidates as the named reviewer, deploy OTA, edit settings.',
+    perms: ['alerts.ack', 'alerts.rules', 'csv.import', 'train', 'models.approve', 'deploy', 'settings.edit', 'bundle', 'faults', 'scenarios', 'dispatch'],
+  },
+  {
+    name: 'Account Administrator',
+    description: 'Manage users, groups and email settings (cannot create superusers).',
+    perms: ['auth.view_user', 'auth.add_user', 'auth.change_user', 'auth.delete_user', 'auth.view_group', 'auth.add_group', 'auth.change_group', 'auth.delete_group', 'auth.manage_email'],
+  },
+];
+
+/** Optional demo accounts the first-time setup can create (one per demo role). */
+export const DEMO_ACCOUNTS: { username: string; firstName: string; lastName: string; group: string }[] = [
+  { username: 'operator', firstName: 'Olivia', lastName: 'Reyes', group: 'Operator' },
+  { username: 'steward', firstName: 'Dana', lastName: 'Santos', group: 'Data Steward' },
+  { username: 'reviewer', firstName: 'Sam', lastName: 'Cruz', group: 'ML Engineer / Safety Reviewer' },
 ];
 
 /** Live event IDs look like V001-0000123 (vehicle + per-vehicle sequence). */

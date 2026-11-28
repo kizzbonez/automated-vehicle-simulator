@@ -8,16 +8,35 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 interface ClientState {
   sceneVehicle: string | null;
+  sessionId: number;
+  userId: number;
 }
+
+/** Resolves the session token a dashboard sends as ?token=... (null = not signed in). */
+export type SocketAuth = (token: string | null) => { sessionId: number; userId: number } | null;
 
 const clients = new Map<WebSocket, ClientState>();
 let wss: WebSocketServer | null = null;
 let onConnectHandler: ((send: (channel: string, data: unknown) => void) => void) | null = null;
 
-export function attachHub(server: Server): void {
-  wss = new WebSocketServer({ server, path: '/ws' });
-  wss.on('connection', (ws) => {
-    clients.set(ws, { sceneVehicle: null });
+/** Close code the dashboard treats as "signed out" (it stops reconnecting). */
+export const WS_UNAUTHORIZED = 4401;
+
+export function attachHub(server: Server, authenticate: SocketAuth): void {
+  wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+  wss.on('connection', (ws, req) => {
+    let token: string | null = null;
+    try {
+      token = new URL(req.url ?? '', 'http://localhost').searchParams.get('token');
+    } catch {
+      token = null;
+    }
+    const who = authenticate(token);
+    if (!who) {
+      ws.close(WS_UNAUTHORIZED, 'Please sign in');
+      return;
+    }
+    clients.set(ws, { sceneVehicle: null, sessionId: who.sessionId, userId: who.userId });
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(String(raw));
@@ -68,4 +87,20 @@ export function sendScene(vehicleId: string, data: unknown): void {
 
 export function clientCount(): number {
   return clients.size;
+}
+
+/** Disconnect dashboards whose session ended (sign-out, revoked, password changed, user disabled). */
+export function closeSockets(match: (c: { sessionId: number; userId: number }) => boolean): void {
+  for (const [ws, s] of clients) {
+    if (match(s)) {
+      clients.delete(ws);
+      ws.close(WS_UNAUTHORIZED, 'Session ended');
+    }
+  }
+}
+
+/** Send a message to every dashboard of one user. */
+export function sendToUser(userId: number, channel: string, data: unknown): void {
+  const payload = JSON.stringify({ channel, data });
+  for (const [ws, s] of clients) if (s.userId === userId && ws.readyState === WebSocket.OPEN) ws.send(payload);
 }

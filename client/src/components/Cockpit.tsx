@@ -1,7 +1,7 @@
 // Driver's-eye instrument cluster for the vehicle shown in the 3D view:
 // steering wheel, speedometer, accelerator / brake pedals, gear selector and
 // turn signals - exactly what the controller commands this frame, and who is
-// in control (AI model, Path B override, safety operator, or AI OFF).
+// in control (AI model, code assist, Path B override, safety operator, or AI OFF).
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VehicleControls } from '../../../shared/types';
@@ -11,6 +11,7 @@ import { cx } from './ui';
 
 const MODE_STYLE: Record<VehicleControls['mode'], { bg: string; dot: string; title: string }> = {
   ai: { bg: 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/30', dot: 'bg-emerald-400', title: 'AI driving' },
+  code: { bg: 'bg-sky-500/15 text-sky-200 ring-sky-400/30', dot: 'bg-sky-400', title: 'Code assist driving' },
   ai_minimal_risk: { bg: 'bg-amber-500/15 text-amber-200 ring-amber-400/30', dot: 'bg-amber-400', title: 'AI - minimal-risk mode' },
   ai_emergency: { bg: 'bg-red-500/20 text-red-200 ring-red-400/40', dot: 'bg-red-400', title: 'AI emergency brake' },
   path_b: { bg: 'bg-red-600/30 text-red-100 ring-red-400/60', dot: 'bg-red-400', title: 'PATH B OVERRIDE' },

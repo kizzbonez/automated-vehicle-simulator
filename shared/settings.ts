@@ -61,6 +61,15 @@ export interface Settings {
     randomEncounters: boolean;
     fixedSeed: number | null;
   };
+  driving: {
+    /**
+     * Code assist driving: the rule-based driver (the same "instructor" that labels the
+     * AI driver's training data) steers and works the pedals of the live fleet, on the road
+     * and in parking lots. The AI perception network still decides proceed / slow / brake,
+     * and Path B still overrides. Off = the AI driver network drives everything.
+     */
+    codeAssist: boolean;
+  };
   parking: {
     /** Fleet cars occasionally drive to a parking lot and park with the deployed parking skill. */
     autoPark: boolean;
@@ -124,6 +133,9 @@ export const DEFAULT_SETTINGS: Settings = {
     difficulty: 0.5,
     randomEncounters: true,
     fixedSeed: null,
+  },
+  driving: {
+    codeAssist: true,
   },
   parking: {
     autoPark: true,

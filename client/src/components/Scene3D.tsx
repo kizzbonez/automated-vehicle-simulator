@@ -792,7 +792,8 @@ export default function Scene3D({ vehicleId, height = 460, overlay }: { vehicleI
               {s.env.light === 'night' ? '☾ Night' : s.env.light === 'glare' ? '☀ Sun glare' : '☀ Day'} · {s.env.weather}
               {s.scenario && <span className="ml-1 font-semibold text-blue-700">· {s.scenario}</span>}
             </div>
-            {s.ai && s.ai.driver !== 'none' && (
+            {s.ai?.driver === 'instructor' && <div className="mt-1 rounded bg-sky-600 px-2 py-0.5 text-xs font-bold text-white">CODE ASSIST DRIVING</div>}
+            {s.ai && s.ai.driver === 'ai' && (
               <div className="mt-1 flex flex-wrap gap-1 text-[11px]">
                 <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
                   AI sees light: <b className={s.ai.light?.state === 'red' ? 'text-red-600' : s.ai.light?.state === 'yellow' ? 'text-amber-600' : s.ai.light?.state === 'green' ? 'text-emerald-600' : 'text-slate-500'}>{s.ai.light ? `${s.ai.light.state} ${Math.round(s.ai.light.p * 100)}%` : 'none'}</b>

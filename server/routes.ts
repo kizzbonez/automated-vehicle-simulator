@@ -2,7 +2,8 @@
 // written to the audit log (who, what, when).
 
 import express, { type Response } from 'express';
-import { CLASS_PROPS, DEMO_USERS, FLEET_IDS, QUALITY_DIMENSIONS } from '../shared/constants';
+import { CLASS_PROPS, FLEET_IDS, QUALITY_DIMENSIONS } from '../shared/constants';
+import { adminApi, authApi } from './accounts/routes';
 import { getTown } from '../shared/town';
 import { approveModel, forceTrigger, getLoopState, manualTraining, noteDeploymentStarted } from './ai/selftrain';
 import { datasetSummary, listRuns, trainingBusy } from './ai/trainer';
@@ -10,7 +11,7 @@ import { evaluateModel } from './ai/evaluate';
 import { resetRl, rlHistory, rlStatus, startRl, stopRl } from './ai/rl';
 import { ackAlert, alertTrail, listAlerts, resolveAlert, RULE_LABELS } from './alerts';
 import { audit } from './audit';
-import { actorOf, login, requireAuth, requirePerm, type AuthedRequest } from './auth';
+import { actorOf, requireAuth, requirePerm, type AuthedRequest } from './auth';
 import { exportBundle, importBundle } from './bundle';
 import { db, parseJson } from './db';
 import { broadcast } from './hub';
@@ -46,20 +47,12 @@ const wrap = (fn: (req: AuthedRequest, res: Response) => unknown) => async (req:
 
 // ---- Auth --------------------------------------------------------------------------
 api.get('/health', (_req, res) => res.json({ ok: true, boot: bootState }));
-api.get('/demo-users', (_req, res) => res.json(DEMO_USERS));
-api.post(
-  '/login',
-  wrap((req) => {
-    const { username, name, role } = req.body ?? {};
-    const u = login(String(username ?? ''), name, role);
-    audit({ name: u.name, role: u.role }, 'auth.login', `user:${u.username}`, {});
-    return u;
-  }),
-);
-api.get('/me', requireAuth, (req: AuthedRequest, res) => res.json(req.user));
+// First-time setup, sign in / out, password reset and the own account (see accounts/routes.ts).
+api.use('/auth', authApi);
 
-// Everything below needs a logged-in user.
+// Everything below needs a signed-in user.
 api.use(requireAuth);
+api.use('/admin', adminApi);
 
 // ---- Bootstrap snapshot ----------------------------------------------------------------
 api.get(
@@ -218,11 +211,12 @@ api.post(
   requirePerm('quarantine.decide'),
   wrap((req) => {
     const id = Number(pid(req));
-    const { action, reviewer, note, correction } = req.body ?? {};
+    const { action, note, correction } = req.body ?? {};
     const item = db.prepare('SELECT * FROM quarantine WHERE id = ?').get(id) as any;
     if (!item) throw new Error('Quarantine item not found');
     if (item.status !== 'open' && action !== 'investigated') throw new Error(`Item already ${item.status}`);
-    const who = String(reviewer || req.user!.name).trim();
+    // The reviewer is always the signed-in account (a typed name could impersonate someone).
+    const who = actorOf(req).name;
     const now = Date.now();
     const q = rowToQuarantine(item);
     if (action === 'approve') {
@@ -265,7 +259,7 @@ api.post(
   wrap((req) => {
     const { source, action } = req.body ?? {};
     if (action !== 'reject' && action !== 'investigated') throw new Error('Bulk action must be reject or investigated');
-    const who = req.user!.name;
+    const who = actorOf(req).name;
     const status = action === 'reject' ? 'rejected' : 'investigated';
     const info = db.prepare("UPDATE quarantine SET status = ?, reviewer = ?, reviewed_at = ?, note = 'bulk action' WHERE status = 'open' AND source = ?").run(status, who, Date.now(), source ?? 'live');
     audit(actorOf(req), `quarantine.bulk_${action}`, `source:${source ?? 'live'}`, { count: info.changes });
@@ -334,8 +328,9 @@ api.post(
   wrap((req) => {
     const id = /^\d+$/.test(pid(req)) ? getModel(Number(pid(req)))?.version : pid(req);
     if (!id) throw new Error('Model not found');
-    const { reviewer, deploy } = req.body ?? {};
-    return approveModel(id, String(reviewer ?? ''), actorOf(req), deploy !== false);
+    const { deploy } = req.body ?? {};
+    // The named Safety Reviewer is the signed-in account.
+    return approveModel(id, actorOf(req).name, actorOf(req), deploy !== false);
   }),
 );
 api.post(

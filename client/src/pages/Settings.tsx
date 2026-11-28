@@ -57,6 +57,14 @@ export default function SettingsPage() {
             <Num disabled={d} label="GPS drift limit (m)" step={0.5} value={s.gpsDriftLimitM} onChange={(v) => up({ gpsDriftLimitM: v })} />
           </div>
         </Card>
+        <Card title="Driving">
+          <Toggle disabled={d} checked={s.driving.codeAssist} onChange={(v) => up({ driving: { ...s.driving, codeAssist: v } })} label="Code assist driving" />
+          <p className="mt-2 text-xs text-slate-500">
+            <b>On:</b> rule-based code steers and works the pedals (lanes, traffic lights, following distance, turns, parking). The AI perception model still decides proceed / slow / brake for hazards, and Path B still overrides. With AI model OFF the car keeps driving slowly on code.
+            <br />
+            <b>Off:</b> the AI driver network drives everything. With AI model OFF nothing drives the car. Training and the evaluation gate always test the AI driver, whichever you pick.
+          </p>
+        </Card>
         <Card title="Data quality & timeliness (Dependency 1)">
           <div className="grid grid-cols-2 gap-3">
             <Num disabled={d} label="Latency budget (ms)" value={s.latencyBudgetMs} onChange={(v) => up({ latencyBudgetMs: v })} />

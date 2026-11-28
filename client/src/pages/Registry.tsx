@@ -20,14 +20,14 @@ const fmt = (c: GateCheck, v: number | null) => (v === null ? '-' : c.metric.sta
 export function useApprove() {
   const user = useLive((s) => s.user)!;
   const [target, setTarget] = useState<ModelInfo | null>(null);
-  const [reviewer, setReviewer] = useState(user.name);
+  const reviewer = user.name;
   const [deploy, setDeploy] = useState(true);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     if (!target) return;
     setBusy(true);
     try {
-      const r = await api(`/models/${target.version}/approve`, { body: { reviewer, deploy } });
+      const r = await api(`/models/${target.version}/approve`, { body: { deploy } });
       pushToast({ severity: 'success', title: `${target.version} approved by ${reviewer}`, message: r.deploymentId ? `Staged OTA rollout #${r.deploymentId} started (20% → 60% → 100%)` : 'Deploy it from the OTA page' });
       setTarget(null);
     } catch (e: any) {
@@ -55,8 +55,8 @@ export function useApprove() {
       <div className="space-y-3 text-sm">
         <p className="text-slate-600">You confirm that you reviewed the evaluation gate{target?.shadow ? ', the shadow-mode comparison' : ''}{target?.canary ? ' and the simulation canary' : ''}. Your name is stored in the registry and the audit log.</p>
         {target?.gate && <div className={cx('rounded-lg px-3 py-2', target.gate.pass ? 'bg-emerald-50 text-emerald-900' : 'bg-red-50 text-red-900')}>Gate {target.gate.pass ? 'PASS' : 'FAIL'}: {target.gate.reasons[0]}</div>}
-        <Field label="Safety Reviewer name (required)">
-          <input className={inputCls} value={reviewer} onChange={(e) => setReviewer(e.target.value)} />
+        <Field label="Safety Reviewer">
+          <div className="rounded-lg bg-slate-50 px-3 py-1.5 text-sm text-slate-700">{reviewer} (your account)</div>
         </Field>
         <Toggle checked={deploy} onChange={setDeploy} label="Start the staged OTA rollout now" description="20% → 60% → 100% of the fleet, each stage only if no new safety alerts" />
       </div>

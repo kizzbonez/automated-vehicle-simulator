@@ -6,10 +6,11 @@
 ## Before class (2 minutes, off-screen)
 
 1. `npm run dev` (or `docker compose up --build`) about **5 minutes before you present**, so the fleet has collected hard cases and the self-training loop has had time to run.
-2. Open **two browser windows** side by side:
-   * **Window A** - log in as **Sam Cruz - ML Engineer / Safety Reviewer** (main demo window).
-   * **Window B** - log in as **Olivia Reyes - Operator** and leave it on *Fleet Overview*. It shows that every window updates live without refreshing.
-3. Optional: in *Scenarios & 3D World* set **Light = Day, Weather = Auto** so the first minutes are easy to read.
+2. First time only: complete the **First-time setup** page (setup code from the terminal) and tick **Also create the demo accounts**, choosing one demo password.
+3. Open **two browser windows** side by side (leave *Keep me signed in* off, so each window keeps its own account):
+   * **Window A** - sign in as **`reviewer`** (Sam Cruz, ML Engineer / Safety Reviewer) - the main demo window.
+   * **Window B** - sign in as **`operator`** (Olivia Reyes, Operator) and leave it on *Fleet Overview*. It shows that every window updates live without refreshing.
+4. Optional: in *Scenarios & 3D World* set **Light = Day, Weather = Auto** so the first minutes are easy to read.
 
 Talking point for the whole demo: *every box of our data-dependency diagram is a page or a panel here - Sources → Validation → Features → AI model → Safety decision → Vehicle control → Event log → Driving logs → Retraining → Evaluation gate → Registry → OTA.*
 

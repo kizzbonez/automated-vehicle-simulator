@@ -26,9 +26,12 @@ On the very first start the server:
 1. creates the SQLite database in `data/av_platform.sqlite`,
 2. imports `seed/grp.c_autonomous_vehicle.csv` through the data-quality gate and builds the profile report,
 3. trains model **v1** with TensorFlow.js (clean CSV rows + simulator data driven by the rule-based expert driver),
-4. starts streaming the live fleet.
+4. starts streaming the live fleet,
+5. prints a **first-time setup code** in the terminal, because no account exists yet. The browser shows the *First-time setup* page: enter the code, create the administrator (a superuser), optionally set the site URL and SMTP, and create the default groups and demo accounts. See [section 2](#2-accounts-groups-and-sign-in).
 
-This takes about 5 seconds. Later starts reuse the database: data, models, the registry and deployments survive restarts.
+This takes about 5 seconds. Later starts reuse the database: data, models, the registry, accounts and deployments survive restarts.
+
+Optional: copy `.env.example` to `.env` to set SMTP (for password reset and invite emails), the site URL used in email links, session lengths and the lockout policy. Everything works without it; emails are then printed in the server terminal.
 
 | Command | What it does |
 |---|---|
@@ -37,6 +40,9 @@ This takes about 5 seconds. Later starts reuse the database: data, models, the r
 | `npm start` | Production mode: one server on **http://localhost:3000** serving API, WebSocket and dashboard |
 | `npm run typecheck` | TypeScript check of server, shared and client code |
 | `npm run reset-data` | Deletes `data/` (fresh first start next time) |
+| `npm run createsuperuser` | Create a superuser in the terminal (instead of the setup page, or as a recovery) |
+| `npm run changepassword -- <username>` | Set a user's password in the terminal (signs them out everywhere) |
+| `npm run manage -- unlock <username>` | Clear a lockout after too many wrong passwords |
 
 ### Docker
 
@@ -44,7 +50,7 @@ This takes about 5 seconds. Later starts reuse the database: data, models, the r
 docker compose up --build
 ```
 
-Open **http://localhost:3000**. The SQLite database lives in the named volume `av-data`, so it survives container restarts.
+Open **http://localhost:3000**. The SQLite database lives in the named volume `av-data`, so it survives container restarts. The first-time setup code is in `docker compose logs av-platform` (or set your own with `SETUP_CODE` in `.env`; Compose passes `.env` to the container). Terminal commands run inside the container, e.g. `docker compose exec av-platform npm run createsuperuser`.
 
 ### Optional: faster training
 
@@ -56,15 +62,36 @@ npm install @tensorflow/tfjs-node   # optional; needs a prebuilt binary for your
 
 ---
 
-## 2. Log in (three demo roles)
+## 2. Accounts, groups and sign-in
 
-| Role | Demo user | Can |
-|---|---|---|
-| **Operator** | Olivia Reyes | Monitor, acknowledge / resolve alerts, edit alert rules, run scenarios and faults |
-| **Data Steward** | Dana Santos | Decide on quarantined records (approve correction / reject / mark investigated), import CSV |
-| **ML Engineer / Safety Reviewer** | Sam Cruz | Retrain, approve models (named reviewer), deploy OTA, roll back, change settings, export/import bundles |
+Accounts work like Django's auth system: **users**, **groups** and **permissions**. A user gets the permissions of their groups plus any given to them directly; a **superuser** has every permission. Any active account can view the dashboards; permissions decide who may *change* things. Actions a user may not perform are disabled in the UI **and** refused by the API (HTTP 403). Every action is written to the **audit log** under the signed-in account.
 
-Type your own name on the login page to appear under that name in the audit log. Switch roles any time from the user menu (top right). Actions a role cannot perform are disabled in the UI **and** refused by the API (HTTP 403). Every action is written to the **audit log** (who, what, when).
+**First-time setup.** While no account exists, the dashboard shows a setup wizard instead of the sign-in page. It asks for the one-time code that the server prints in its terminal (`FIRST-TIME SETUP ... setup code: ABCD-EFGH`; a new code at every start, or your own with `SETUP_CODE`), so nobody else on the network can claim the admin account first. Steps: code → administrator (superuser) → site URL and SMTP (with a test email; optional) → default groups and optional demo accounts → finish (you are signed in). In a terminal, `npm run createsuperuser` does the same.
+
+**Default groups** (created by the setup):
+
+| Group | Permissions |
+|---|---|
+| **Operator** | acknowledge / resolve alerts, edit alert rules, faults, scenarios, dispatch vehicles |
+| **Data Steward** | decide on quarantined records, import CSV, faults, scenarios |
+| **ML Engineer / Safety Reviewer** | alerts, CSV import, train, approve models (named reviewer), deploy OTA and roll back, settings, bundles, faults, scenarios, dispatch |
+| **Account Administrator** | view / add / change / delete users and groups, manage email settings (cannot create superusers) |
+
+**Demo accounts** (optional in the setup, one shared password you choose): `operator` (Olivia Reyes, Operator), `steward` (Dana Santos, Data Steward), `reviewer` (Sam Cruz, ML Engineer / Safety Reviewer).
+
+**Signing in:** username or email + password. *Keep me signed in* keeps the session after the browser closes (default 30 days without activity; otherwise 12 hours, and only in that window, so two windows can use different accounts). After 5 wrong passwords in a row the account is locked for 15 minutes (a password reset or an admin unlocks it); each device / IP is also rate-limited. All these times and limits are defaults you can change in `.env`.
+
+**Passwords** are stored as salted scrypt hashes. Rules (checked live in the form and again on the server): at least 8 characters, not only numbers, not a common password, not similar to the username, name or email.
+
+**Forgot password:** *Sign in → Forgot password?* sends a single-use link (valid 2 hours) to the account's email. The answer is the same whether or not the address has an account. Using the link sets the new password, unlocks the account, signs out every device and sends a "your password was changed" notice.
+
+**Accounts → Users** (permission *View users*): search and filter; add a user and **send an invite** (the user chooses a password from a 7-day link) or set a password; change details, active / superuser status, groups and direct permissions; email a reset link; set a password; unlock; sign the user out everywhere; remove the password; delete. **Accounts → Groups**: name, description, permissions, members. **Accounts → Email (SMTP)**: site URL for links, SMTP server (or read-only when set in `.env`), connection check, test email and the email log.
+
+**Safety rules for admins who are not superusers:** they can only give permissions they have themselves (directly, through a group, or by adding members to a group), cannot create or change superusers, and cannot disable, delete or un-superuser their own account. The last active superuser cannot be removed.
+
+**My account** (user menu, top right): change name and email (the email needs the current password), change the password (other devices are signed out), see where you are signed in and sign out other devices, and see your groups and permissions. When an admin changes your groups, the dashboard picks up the new permissions immediately; when your account is disabled or your sessions are ended, the dashboard and its live connection sign out.
+
+**Email (SMTP):** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` and `APP_URL` in `.env` (see `.env.example`; Gmail needs an App Password), or enter them on the setup page / *Accounts → Email*. Without SMTP every email (with its link) is printed in the server terminal.
 
 ---
 
@@ -172,10 +199,11 @@ The **quarantine queue** lets a Data Steward *Approve correction* (the gate re-r
 | **Perception network** (19 → 32 → 16 → 3) | speed, radar distance, TTC, lane, camera / LiDAR status, GPS drift, latency, and the evidence for the nearest object (camera confidence, LiDAR points, radar strength, track persistence, size, night, visibility, occluder, zone) | proceed / slow / brake + confidence - *is there a hazard?* |
 | **AI driver network** (157 → 128 → 96 → 9 heads) | the perception network's output; raw camera evidence for **traffic lights** (lamp brightness, countdown digits), **speed-limit signs** (evidence per value) and **lane lines** (offset, heading, confidence); the route line ahead (lane camera, or the HD map inside junctions); forward radar to the car ahead; the **360° roof LiDAR** (free distance and closing speed in 12 sectors); the 6 nearest tracked road users (position, velocity, type); parking context (target bay, gear, ultrasonic sensors) | **steering angle**, **accelerator / brake**, **gear** (D / R / P), **lane decision** (keep / left / right, incl. passing an obstacle), its **own trajectory** for the next 1-3 s, the **predicted trajectories** of the tracked road users, and what it detected: **traffic-light state**, **speed-limit sign**, **position in the lane** |
 
-* **One network drives and parks.** On the road and inside the parking lots the same AI driver network commands the actuators. Nothing else steers or accelerates a fleet car.
-* **AI OFF = no driver.** With the *AI model OFF* fault the car brakes to a standstill (P) and cannot drive or park until the AI is back.
+* **Code assist driving (Settings → Driving, on by default).** The rule-based driver (the same *driving instructor* that labels the training data) steers and works the pedals of the live fleet on the road and in the lots: lanes, traffic lights, following distance, turns, parking. The AI perception network still decides proceed / slow / brake for hazards, and Path B still overrides. The cockpit shows *Code assist driving*. With the *AI model OFF* fault the car keeps driving slowly on code and only Path B sees hazards. Training runs and the evaluation gate always test the AI driver network, whatever this setting is.
+* **One network drives and parks (code assist off).** On the road and inside the parking lots the same AI driver network commands the actuators. Nothing else steers or accelerates a fleet car.
+* **AI OFF = no driver (code assist off).** With the *AI model OFF* fault the car brakes to a standstill (P) and cannot drive or park until the AI is back.
 * **The AI reads the road itself.** Traffic-light states, speed limits and the lane position are *not* given to it: it gets noisy camera evidence (worse with distance, fog, rain, glare, night, a dirty lens; signs can be misread, e.g. 30 ↔ 80) and has to interpret it. It remembers the last sign it read (the HD map is the fallback). Its detections are shown live in the 3D view.
-* **Learning to drive (imitation + DAgger):** a rule-based *driving instructor* knows the true state of the simulation and says what a careful driver would do (pure-pursuit steering on the lane, IDM car following, stopping for red lights and hazards, lane changes, passing obstacles, a reversing manoeuvre for parking). It **only produces labels** - it never touches the actuators of a fleet car. Round 0: the instructor drives (with small random perturbations, so the data also shows how to recover) and the network learns to copy it. DAgger rounds: the network drives itself and the instructor labels the situations it actually gets into; the data is aggregated and the network retrained. Trajectory labels come from what really happened 1-3 s later. The base network is trained offline by `npm run train-driver` (writes `seed/ai-driver.json`, loaded on start).
+* **Learning to drive (imitation + DAgger):** a rule-based *driving instructor* knows the true state of the simulation and says what a careful driver would do (pure-pursuit steering on the lane, IDM car following, stopping for red lights and hazards, lane changes, passing obstacles, a reversing manoeuvre for parking). With code assist off it **only produces labels** and never touches the actuators of a fleet car; with code assist on it drives the live fleet (training still tests the AI driver). Round 0: the instructor drives (with small random perturbations, so the data also shows how to recover) and the network learns to copy it. DAgger rounds: the network drives itself and the instructor labels the situations it actually gets into; the data is aggregated and the network retrained. Trajectory labels come from what really happened 1-3 s later. The base network is trained offline by `npm run train-driver` (writes `seed/ai-driver.json`, loaded on start).
 * **Continuous learning:** every training run (manual, or by the self-training loop) also fine-tunes the AI driver on the fleet's logged frames (instructor labels for the states the live AI visited), fresh simulator practice with the new perception network, and instructor demonstrations (so nothing is forgotten). *Practise parking* on the Parking page runs a training run focused on parking.
 * **No leakage:** confirmed outcomes (brake events, collisions, the true object class, the true light state) are used only as labels and for evaluation, never as live inputs.
 * **Model v1** is trained on start-up from the clean CSV rows, synthetic frames and simulator driving by the expert driver (mostly daytime traffic and adults, few children/pets/night/occlusions, like an early real dataset), so its perception starts weaker on children, pets, night and occlusions.
@@ -238,23 +266,34 @@ Per vehicle or fleet-wide (Fault Injection page). Each fault shows up immediatel
 * **Dependency 1:** dirty camera, LiDAR dropout, sensor latency slider (0-500 ms), clock skew.
 * **Dependency 2:** GPS drift, outdated HD map, delayed OTA map update, tampered update.
 * **Data errors:** blanks, out-of-range values, wrong timestamp formats, duplicates, unknown vehicle IDs, unknown object classes.
-* **Safety paths:** *AI model OFF (no driver)* - the AI is the driver, so the car brakes to a standstill and cannot drive or park. *AI ignores hazards (worst case)* - the AI keeps driving but its perception silently reports "all clear" (no slowing for people or pets): **only Path B protects it**. *Disable Path B (demo only)*; *Vehicle offline*.
+* **Safety paths:** *AI model OFF (no driver)* - with code assist off the AI is the driver, so the car brakes to a standstill and cannot drive or park; with code assist on the code keeps driving at reduced speed and only Path B sees hazards. *AI ignores hazards (worst case)* - the AI keeps driving but its perception silently reports "all clear" (no slowing for people or pets): **only Path B protects it**. *Disable Path B (demo only)*; *Vehicle offline*.
 
 ---
 
 ## 10. Storage and persistence
 
-SQLite (`data/av_platform.sqlite`, WAL mode) tables: `vehicles`, `events`, `quality_results`, `quarantine`, `alerts`, `driving_logs`, `training_runs`, `models` (weights + SHA-256 + evaluation + gate + lineage), `packages`, `deployments`, `deployment_status`, `audit_log`, `settings`, `sessions`, `rl_episodes`, `csv_imports`, `parking_skills`. The model registry, deployed versions per vehicle, HD-map versions, the self-training state and all logs survive restarts. **Settings → Export / Import bundle** moves model weights, the registry, map versions and settings between machines as JSON. Old live events are pruned after 6 hours.
+SQLite (`data/av_platform.sqlite`, WAL mode) tables: `vehicles`, `events`, `quality_results`, `quarantine`, `alerts`, `driving_logs`, `training_runs`, `models` (weights + SHA-256 + evaluation + gate + lineage), `packages`, `deployments`, `deployment_status`, `audit_log`, `settings`, `rl_episodes`, `csv_imports`, `parking_skills`, and the accounts tables `auth_users`, `auth_groups`, `auth_user_groups`, `auth_group_permissions`, `auth_user_permissions`, `auth_sessions`, `auth_tokens` (reset / invite links; only SHA-256 hashes of session and link tokens are stored), `auth_email_log`. The model registry, deployed versions per vehicle, HD-map versions, the self-training state and all logs survive restarts. **Settings → Export / Import bundle** moves model weights, the registry, map versions and settings between machines as JSON. Old live events are pruned after 6 hours.
 
 ---
 
 ## 11. API
 
-All endpoints except `/api/login`, `/api/demo-users` and `/api/health` need `Authorization: Bearer <token>`.
+All endpoints except `/api/health`, `/api/auth/status`, `/api/auth/setup*`, `/api/auth/login` and `/api/auth/password/reset*` need `Authorization: Bearer <token>` (the token from sign-in). The WebSocket `/ws` needs `?token=<token>`. For the platform endpoints below the accounts rows, the last column names the default groups that have the needed permission (superusers can do everything).
 
-| Method & path | Purpose | Role |
+| Method & path | Purpose | Permission |
 |---|---|---|
-| `POST /api/login` | Log in as a demo role | - |
+| `GET /api/auth/status` | Is first-time setup needed? Site name, email configured | - |
+| `POST /api/auth/setup/verify` · `/api/auth/setup/test-email` · `/api/auth/setup` | First-time setup (needs the setup code; only while no account exists) | - |
+| `POST /api/auth/login` · `/api/auth/logout` | Sign in `{username, password, remember}` (username or email) / sign out | - |
+| `GET/PATCH /api/auth/me` | Own account; change name / email (email needs `currentPassword`) | signed in |
+| `POST /api/auth/password/change` | `{currentPassword, newPassword}` | signed in |
+| `POST /api/auth/password/reset` · `GET /api/auth/password/reset/:token` · `POST /api/auth/password/reset/confirm` | Forgot password: send link / check link / set password | - |
+| `GET /api/auth/sessions` · `DELETE /api/auth/sessions/:id` · `POST /api/auth/sessions/revoke-others` | Own sessions | signed in |
+| `GET /api/admin/users` · `GET/PATCH/DELETE /api/admin/users/:id` · `POST /api/admin/users` | Users (list `?q=&group=&status=`; create with `sendInvite` or `password`) | auth.view / add / change / delete_user |
+| `POST /api/admin/users/:id/password` · `/send-reset` · `/unlock` · `/logout-all` · `/set-unusable` | Set password, email reset / invite link, unlock, end sessions, remove password | auth.change_user |
+| `GET/POST /api/admin/groups` · `GET/PATCH/DELETE /api/admin/groups/:id` | Groups with permissions and members | auth.*_group |
+| `GET /api/admin/permissions` | The permission registry | signed in |
+| `GET/PUT /api/admin/email` · `POST /api/admin/email/test` · `/verify` | Site URL, SMTP settings, test email, connection check, email log | auth.manage_email |
 | `GET /api/bootstrap` | Initial dashboard snapshot | any |
 | `POST /api/import-csv` | Import CSV (text body or `{csv, filename}`; empty body = seed CSV) | Data Steward, ML Engineer |
 | `GET /api/events` | Events (`vehicle`, `decision`, `quality`, `source`, `since`, `limit`) | any |
@@ -288,7 +327,7 @@ All endpoints except `/api/login`, `/api/demo-users` and `/api/health` need `Aut
 | Real-time on two browser windows | Open the dashboard in two windows (e.g. one as Operator, one as Data Steward): both update without refreshing |
 | Each fault shows detection, alert and response | Fault Injection page: the *Live effect*, *Detections* and *Open alerts* panels update immediately |
 | Path B prevents collisions even when the AI misses everything | Fault Injection → *AI ignores hazards (worst case)* fleet-wide: the AI keeps driving at normal speed without reacting to people or pets; Path B counters rise, collisions stay 0 |
-| The AI is the driver | Fault Injection → *AI model OFF (no driver)*: the car brakes to a standstill (gear P, cockpit "AI OFF - no driver") and does not move until the AI is back on |
+| The AI is the driver | Settings → Driving → turn *Code assist driving* off and save, then Fault Injection → *AI model OFF (no driver)*: the car brakes to a standstill (gear P, cockpit "AI OFF - no driver") and does not move until the AI is back on |
 | Retrain → live progress → gate → named approval → staged OTA → install → rollback | Retraining → Evaluation & Registry → OTA Deployments |
 | Tampered package rejected by every vehicle + alert | OTA → *Simulate tampered package* |
 | Data, models and registry survive a restart | Stop and start the server: registry, versions per vehicle, alerts, quality results and audit log are still there |
@@ -306,7 +345,8 @@ All endpoints except `/api/login`, `/api/demo-users` and `/api/health` need `Aut
 │  ├─ index.html
 │  └─ src/  App.tsx · components/ (Layout, ui, charts, FleetMap, Scene3D, PipelineView, ModelOutput, ...) · pages/ · lib/ (api, ws, store)
 ├─ server/                 Express + WebSocket backend (TypeScript, run with tsx)
-│  ├─ index.ts routes.ts db.ts hub.ts auth.ts audit.ts alerts.ts metrics.ts registry.ts settings.ts bundle.ts
+│  ├─ index.ts routes.ts db.ts hub.ts auth.ts audit.ts alerts.ts metrics.ts registry.ts settings.ts bundle.ts env.ts (.env loader)
+│  ├─ accounts/ store.ts (users, groups, permissions, sessions, tokens, lockout, setup) · routes.ts (/api/auth, /api/admin) · mail.ts (SMTP, templates, email log) · passwords.ts (scrypt)
 │  ├─ sim/      world.ts agent.ts expert.ts fleet.ts scenarios.ts frameGen.ts mapService.ts
 │  ├─ ai/       model.ts trainer.ts driverTrainer.ts (AI driver: data, DAgger, evaluation) evaluate.ts collector.ts selftrain.ts rl.ts tf.ts
 │  ├─ quality/  gate.ts csvImport.ts store.ts
@@ -314,6 +354,8 @@ All endpoints except `/api/login`, `/api/demo-users` and `/api/health` need `Aut
 │  └─ ota/      deploy.ts crypto.ts cloud.ts
 ├─ shared/                 code used by server and browser (town, features, control (AI driver network), parking, constants, types, settings, rng)
 ├─ scripts/train-ai-driver.ts   offline base training of the AI driver (npm run train-driver)
+├─ scripts/manage.ts       account commands: createsuperuser, changepassword, unlock
+├─ .env.example            SMTP, site URL, setup code, session and lockout settings (copy to .env)
 ├─ seed/grp.c_autonomous_vehicle.csv · seed/ai-driver.json (pre-trained AI driver network)
 ├─ Dockerfile · docker-compose.yml
 ├─ README.md · DEMO_SCRIPT.md
@@ -330,7 +372,7 @@ All endpoints except `/api/login`, `/api/demo-users` and `/api/health` need `Aut
 * The "ground truth" expert driver labels data in hindsight; in reality labels come from human annotators and outcomes.
 * Package signing uses a key held by the server; in reality keys live in an HSM and vehicles hold only public keys in secure storage.
 * Time compression: soak windows, shadow and canary phases last seconds instead of hours or days so they fit in a class demo.
-* Authentication is a demo role picker, not production security.
+* Accounts follow common good practice (scrypt hashes, hashed single-use tokens, lockout, rate limits, setup code), but the platform has had no security audit, has no two-factor authentication, and keeps the session token in browser storage. Serve it over HTTPS (behind a reverse proxy with `TRUST_PROXY=1`) if anyone other than you can reach it.
 
 ---
 

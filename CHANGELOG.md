@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The project follows
 
 > Educational simulation for an AI system design course. Not a real autonomous driving system.
 
+## [Unreleased]
+
+### Added
+- **Accounts like Django's auth system** replace the demo role picker: users, groups and permissions (users get their groups' permissions plus direct ones; superusers have all), password sign-in by username or email with "keep me signed in", sessions that expire without activity, lockout after repeated wrong passwords and per-IP rate limits. Passwords are salted scrypt hashes; session and link tokens are stored only as SHA-256 hashes.
+- **First-time setup** page while no account exists, protected by a one-time code printed in the server terminal: creates the superuser, site URL, optional SMTP (with test email), the default groups (Operator, Data Steward, ML Engineer / Safety Reviewer, Account Administrator) and optional demo accounts. `npm run createsuperuser`, `npm run changepassword`, `npm run manage -- unlock`.
+- **Password reset and invites by email (SMTP, nodemailer):** single-use links (reset 2 h, invite 7 days), the same answer for unknown addresses, "password changed" notices. SMTP from `.env` or set in the app; without SMTP, emails are printed in the server terminal. `.env.example` lists every setting.
+- **Accounts pages:** Users (search, filters, invite, groups, direct permissions, set / reset password, unlock, sign out everywhere, delete), Groups (permissions, members), Email (site URL, SMTP, connection check, test email, email log) and My account (profile, change password, active sessions). Admins who are not superusers can only grant permissions they have and cannot touch superusers.
+- The live WebSocket needs a valid session; ending a session, changing the password or disabling an account disconnects it, and permission changes reach open dashboards immediately.
+- **Code assist driving** (Settings → Driving, on by default): the rule-based driver steers and works the pedals of the live fleet on the road and in parking lots, while the AI perception network still decides proceed / slow / brake and Path B still overrides. Turn it off to let the AI driver network drive everything. The cockpit, 3D view, AI driver panel and pipeline show when code is driving.
+
+### Changed
+- Model approvals and quarantine decisions record the signed-in account as the reviewer (no more typed reviewer names).
+
+### Fixed
+- **Self-training rejected almost every candidate.** "Operator watching" (a car waiting over 10 s behind a blockage) and "remote assistance" notes were logged 10 times per second as `takeover` hard cases labelled `slow`. They made up about 99 % of the training logs, so candidates lost pedestrian / animal recall and failed the gate, and the 500-hard-case trigger fired every few minutes. Only real operator overrides are hard cases now, and training skips the old rows.
+- Log cleanup never deleted hard cases, so once they passed 150,000 rows every normal driving frame was deleted. Hard cases are now capped at 100,000.
+
 ## [1.0.0] - 2026-10-27
 
 First public release.

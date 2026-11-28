@@ -39,7 +39,7 @@ export default function Audit() {
               <Td className="text-xs whitespace-nowrap text-slate-500">{dateTime(r.ts)}</Td>
               <Td className="font-semibold">{r.actor}</Td>
               <Td>
-                <Badge tone={r.role === 'system' ? 'slate' : r.role === 'ml_engineer' ? 'violet' : r.role === 'data_steward' ? 'blue' : 'brand'}>{r.role}</Badge>
+                <Badge tone={r.role === 'system' ? 'slate' : r.role === 'superuser' ? 'violet' : r.role === 'anonymous' ? 'orange' : 'brand'}>{r.role}</Badge>
               </Td>
               <Td className="font-mono text-[12px]">{r.action}</Td>
               <Td className="font-mono text-[12px] text-slate-500">{r.target}</Td>

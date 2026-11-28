@@ -1,10 +1,16 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
+import type { AuthStatus } from '../../shared/accounts';
+import type { Permission } from '../../shared/constants';
 import Layout from './components/Layout';
-import { api } from './lib/api';
+import { Card, useCan } from './components/ui';
+import { api, refreshMe } from './lib/api';
 import { useLive } from './lib/store';
-import { connectWs } from './lib/ws';
-import Login from './pages/Login';
+import { connectWs, disconnectWs } from './lib/ws';
+import ForgotPassword from './pages/auth/ForgotPassword';
+import Login from './pages/auth/Login';
+import ResetPassword from './pages/auth/ResetPassword';
+import Setup from './pages/auth/Setup';
 import Overview from './pages/Overview';
 
 const VehicleDetail = lazy(() => import('./pages/VehicleDetail'));
@@ -20,6 +26,20 @@ const Faults = lazy(() => import('./pages/Faults'));
 const SettingsPage = lazy(() => import('./pages/Settings'));
 const Audit = lazy(() => import('./pages/Audit'));
 const Parking = lazy(() => import('./pages/Parking'));
+const Account = lazy(() => import('./pages/Account'));
+const Users = lazy(() => import('./pages/admin/Users'));
+const UserEdit = lazy(() => import('./pages/admin/UserEdit'));
+const GroupList = lazy(() => import('./pages/admin/Groups').then((m) => ({ default: m.GroupList })));
+const GroupEdit = lazy(() => import('./pages/admin/Groups').then((m) => ({ default: m.GroupEdit })));
+const Email = lazy(() => import('./pages/admin/Email'));
+
+/** Page guard: explains what is missing instead of showing a broken page. */
+function RequirePerm({ perm, children }: { perm: Permission; children: ReactNode }) {
+  const ok = useCan(perm);
+  return ok ? <>{children}</> : <Card title="No access">You do not have permission to open this page. Ask an administrator to add you to a group that has it.</Card>;
+}
+
+const FALLBACK_STATUS: AuthStatus = { setupRequired: false, siteName: 'AV Fleet Data & AI Monitoring Platform', emailConfigured: false };
 
 export async function loadBootstrap(): Promise<void> {
   const b = await api('/bootstrap');
@@ -46,20 +66,50 @@ export async function loadBootstrap(): Promise<void> {
 
 export default function App() {
   const user = useLive((s) => s.user);
+  const token = user?.token ?? null;
+  const status = useLive((s) => s.authStatus);
   const phase = useLive((s) => s.boot.phase);
 
+  // Is a first-time setup needed? (checked on load and after every sign-out)
   useEffect(() => {
-    if (!user) return;
+    if (token) return;
+    api<AuthStatus>('/auth/status')
+      .then((s) => useLive.setState({ authStatus: s }))
+      .catch(() => useLive.setState({ authStatus: FALLBACK_STATUS }));
+  }, [token]);
+
+  // A saved session: check it is still valid and load current groups / permissions.
+  useEffect(() => {
+    if (token) void refreshMe();
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) {
+      disconnectWs();
+      return;
+    }
     connectWs();
     loadBootstrap().catch((e) => console.warn(e));
-  }, [user]);
+  }, [token]);
 
   // Reload the snapshot once the server finishes booting (first start trains model v1).
   useEffect(() => {
-    if (user && phase === 'ready') loadBootstrap().catch(() => {});
-  }, [phase, user]);
+    if (token && phase === 'ready') loadBootstrap().catch(() => {});
+  }, [phase, token]);
 
-  if (!user) return <Login />;
+  if (!user) {
+    if (!status) return <div className="grid min-h-screen place-items-center text-sm text-slate-500">Loading...</div>;
+    if (status.setupRequired) return <Setup />;
+    return (
+      <Routes>
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password/:token" element={<ResetPassword />} />
+        <Route path="/invite/:token" element={<ResetPassword invite />} />
+        {/* Any other address shows the sign-in form and stays, so you land there after signing in. */}
+        <Route path="*" element={<Login />} />
+      </Routes>
+    );
+  }
   return (
     <Layout>
       <Suspense fallback={<div className="p-10 text-center text-sm text-slate-500">Loading...</div>}>
@@ -79,6 +129,15 @@ export default function App() {
           <Route path="/faults" element={<Faults />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/audit" element={<Audit />} />
+          <Route path="/account" element={<Account />} />
+          <Route path="/admin/users" element={<RequirePerm perm="auth.view_user"><Users /></RequirePerm>} />
+          <Route path="/admin/users/:id" element={<RequirePerm perm="auth.view_user"><UserEdit /></RequirePerm>} />
+          <Route path="/admin/groups" element={<RequirePerm perm="auth.view_group"><GroupList /></RequirePerm>} />
+          <Route path="/admin/groups/:id" element={<RequirePerm perm="auth.view_group"><GroupEdit /></RequirePerm>} />
+          <Route path="/admin/email" element={<RequirePerm perm="auth.manage_email"><Email /></RequirePerm>} />
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/reset-password/:token" element={<ResetPassword />} />
+          <Route path="/invite/:token" element={<ResetPassword invite />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

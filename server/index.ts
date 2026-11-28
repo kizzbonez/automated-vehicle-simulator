@@ -7,6 +7,7 @@
 //   3. first start only: import the seed CSV (quality report) and train model v1
 //   4. start the live fleet, the cloud/OTA services, alert checks and the self-training loop
 
+import './env'; // first: loads .env before other modules read process.env
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -18,6 +19,8 @@ import { bootstrapV1 } from './ai/trainer';
 import { raiseAlert } from './alerts';
 import { SYSTEM } from './audit';
 import { authMiddleware } from './auth';
+import { emailView, purgeEmailLog } from './accounts/mail';
+import { currentSetupCode, purgeExpired, sessionFromToken } from './accounts/store';
 import { db } from './db';
 import { attachHub, broadcast, onClientConnect } from './hub';
 import * as metrics from './metrics';
@@ -42,8 +45,21 @@ function setBoot(phase: string, message: string) {
 async function main() {
   initMapService();
   const app = express();
+  app.disable('x-powered-by');
+  // Behind a reverse proxy (nginx, a cloud load balancer) set TRUST_PROXY=1 so rate limits see the real client IP.
+  if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
   app.use(authMiddleware);
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use('/api', api);
   const dist = path.resolve('dist/client');
   if (fs.existsSync(dist)) {
@@ -51,7 +67,10 @@ async function main() {
     app.use((req, res, next) => (req.method === 'GET' && !req.path.startsWith('/api') ? res.sendFile(path.join(dist, 'index.html')) : next()));
   }
   const server = http.createServer(app);
-  attachHub(server);
+  attachHub(server, (token) => {
+    const p = sessionFromToken(token);
+    return p ? { sessionId: p.sessionId, userId: p.id } : null;
+  });
   onClientConnect((send) => {
     send('boot', bootState);
     if (bootState.phase !== 'ready') return;
@@ -64,6 +83,17 @@ async function main() {
   await new Promise<void>((resolve) => server.listen(PORT, resolve));
   console.log(`\n  AV Fleet Data & AI Monitoring Platform - API on http://localhost:${PORT}`);
   console.log('  Educational simulation for an AI system design course. Not a real autonomous driving system.\n');
+  const mail = emailView();
+  console.log(mail.source === 'none' ? '[email] No SMTP configured: emails (password reset, invites) are printed here in the console.' : `[email] SMTP ${mail.host}:${mail.port} (${mail.source === 'environment' ? 'from .env / environment' : 'set in the app'}), links point to ${mail.siteUrl}`);
+  const code = currentSetupCode();
+  if (code) {
+    const bar = '='.repeat(66);
+    console.log(`\n  ${bar}`);
+    console.log('    FIRST-TIME SETUP - no accounts exist yet.');
+    console.log(`    Open the dashboard and enter this setup code:  ${code}`);
+    console.log('    (or create an admin in a terminal: npm run createsuperuser)');
+    console.log(`  ${bar}\n`);
+  }
 
   const { backend } = await getTf();
   console.log(`[ai] TensorFlow.js backend: ${backend}`);
@@ -135,6 +165,8 @@ function startAlertChecks() {
 
 /** Keep the database at a sensible size for a long-running classroom demo. */
 function pruneOldData() {
+  purgeExpired();
+  purgeEmailLog();
   const cutoff = Date.now() - 6 * 3600_000;
   db.prepare("DELETE FROM events WHERE source = 'live' AND received_at < ?").run(cutoff);
   db.prepare("DELETE FROM quality_results WHERE source = 'live' AND created_at < ?").run(cutoff);

@@ -1,6 +1,6 @@
 // Types exchanged between the server and the dashboard over REST and WebSocket.
 
-import type { Decision, QualityAction, QualityDimension, QualityStatus, Role } from './constants';
+import type { Decision, QualityAction, QualityDimension, QualityStatus } from './constants';
 
 export type Health = 'ok' | 'warn' | 'fail';
 
@@ -485,12 +485,7 @@ export interface RlEpisode {
   at: number;
 }
 
-export interface SessionUser {
-  username: string;
-  name: string;
-  role: Role;
-  token: string;
-}
+export type { SessionUser } from './accounts';
 
 export interface WsMessage<T = unknown> {
   channel: string;

@@ -3,3 +3,6 @@ dist
 data
 .git
 *.log
+# Secrets (SMTP password etc.) are passed to the container at runtime, never built into an image
+.env
+.env.*

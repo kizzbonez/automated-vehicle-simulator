@@ -3,7 +3,8 @@
 // High-frequency events are batched and applied to the store 4x per second.
 
 import type { AlertRecord, Deployment, EventRecord } from '../../../shared/types';
-import { mergeVehicleEvents, pushToast, useLive } from './store';
+import { refreshMe } from './api';
+import { mergeVehicleEvents, pushToast, setUser, useLive } from './store';
 
 let socket: WebSocket | null = null;
 let retry = 0;
@@ -42,6 +43,10 @@ function onMessage(channel: string, data: any): void {
       return;
     case 'boot':
       set({ boot: data });
+      return;
+    case 'account':
+      // An admin changed this user's groups, permissions or details.
+      void refreshMe();
       return;
     case 'alerts': {
       const a = data.alert as AlertRecord;
@@ -139,10 +144,18 @@ function onMessage(channel: string, data: any): void {
   }
 }
 
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Close code the server uses when the session is missing or has ended. */
+const WS_UNAUTHORIZED = 4401;
+
 export function connectWs(): void {
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
-  socket = new WebSocket(url);
+  const token = useLive.getState().user?.token;
+  if (!token) return;
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?token=${encodeURIComponent(token)}`;
+  const ws = new WebSocket(url);
+  socket = ws;
   socket.onopen = () => {
     retry = 0;
     useLive.setState({ connected: true, lastMessageAt: Date.now() });
@@ -157,14 +170,32 @@ export function connectWs(): void {
       /* ignore */
     }
   };
-  socket.onclose = () => {
+  socket.onclose = (ev) => {
+    if (socket !== ws) return; // replaced by a newer socket (sign-out / sign-in)
     useLive.setState({ connected: false });
     socket = null;
+    if (ev.code === WS_UNAUTHORIZED) {
+      // Signed out elsewhere, password changed, session revoked or account disabled.
+      if (useLive.getState().user) setUser(null);
+      return;
+    }
+    if (!useLive.getState().user) return;
     retry = Math.min(retry + 1, 6);
-    setTimeout(connectWs, 400 * retry);
+    reconnectTimer = setTimeout(connectWs, 400 * retry);
   };
   socket.onerror = () => socket?.close();
   if (!flushTimer) flushTimer = setInterval(flush, 250);
+}
+
+/** Close the socket after sign-out (no reconnect). */
+export function disconnectWs(): void {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  retry = 0;
+  const ws = socket;
+  socket = null;
+  ws?.close();
+  useLive.setState({ connected: false });
 }
 
 export function subscribeScene(vehicleId: string | null): void {

@@ -1,7 +1,7 @@
 // Small design-system primitives used by every page (Tailwind).
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { can, type Permission } from '../../../shared/constants';
+import { hasPerm, PERMISSIONS, type Permission } from '../../../shared/constants';
 import type { Health } from '../../../shared/types';
 import { DECISION_COLOR, STATUS } from '../lib/format';
 import { useLive } from '../lib/store';
@@ -113,16 +113,16 @@ export function Button({ children, onClick, variant = 'primary', size = 'md', di
   );
 }
 
-/** Button that is disabled (with an explanation) when the role lacks a permission. */
+/** Button that is disabled (with an explanation) when the user lacks a permission. */
 export function PermButton(props: Parameters<typeof Button>[0] & { perm: Permission }) {
-  const role = useLive((s) => s.user?.role);
-  const allowed = can(role, props.perm);
-  return <Button {...props} disabled={props.disabled || !allowed} title={allowed ? props.title : 'Your role cannot perform this action'} />;
+  const allowed = useCan(props.perm);
+  const { perm: _perm, ...rest } = props;
+  return <Button {...rest} disabled={props.disabled || !allowed} title={allowed ? props.title : `You need the permission "${PERMISSIONS[props.perm].label}" (ask an administrator)`} />;
 }
 
 export function useCan(perm: Permission): boolean {
-  const role = useLive((s) => s.user?.role);
-  return can(role, perm);
+  const user = useLive((s) => s.user);
+  return hasPerm(user, perm);
 }
 
 export function Toggle({ checked, onChange, label, description, disabled }: { checked: boolean; onChange: (v: boolean) => void; label?: ReactNode; description?: ReactNode; disabled?: boolean }) {

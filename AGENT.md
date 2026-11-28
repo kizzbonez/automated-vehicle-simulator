@@ -19,6 +19,8 @@ Not a real autonomous driving system. Read README.md for the full architecture.
 ## Running the app
 
 - `npm run dev`, then open http://localhost:5173 (Vite builds from the current source).
+- With no account in the database the browser shows the First-time setup page; the setup code
+  is printed in the server terminal (`FIRST-TIME SETUP`). `npm run createsuperuser` also works.
 - Ports 3001 (dev API) and 3000 (`npm start`) also serve the prebuilt `dist/client` folder,
   which can be older than the source. After client changes, run `npm run build` before using
   those ports.
@@ -34,8 +36,30 @@ Not a real autonomous driving system. Read README.md for the full architecture.
 
 ## Data and git
 
-- `data/` (SQLite database, including the OTA signing private key) is gitignored. Never commit it.
+- `data/` (SQLite database, including the OTA signing private key, accounts and the in-app SMTP
+  password) is gitignored. Never commit it.
+- `.env` holds real credentials (SMTP password). It is gitignored and dockerignored; only
+  `.env.example` (no real values) is committed. Never print or commit `.env` contents.
 - Commit or push only when the user asks.
+
+## Accounts and permissions (server/accounts/, shared/constants.ts)
+
+Django-style: users, groups, permissions; superusers have every permission.
+- Every API route that changes something needs `requirePerm(...)` on the server. Hiding a button
+  (`useCan`, `PermButton`) is only for the UI; the server check is what protects.
+- A new permission goes into `PERMISSIONS` in shared/constants.ts (and into `DEFAULT_GROUPS` if a
+  default group should have it).
+- Record actions with `audit(actorOf(req), ...)`. Reviewer / approver names always come from the
+  signed-in account (`actorOf(req).name`), never from the request body.
+- Never log, print, return or store passwords, session tokens or reset / invite tokens in plain
+  text: only scrypt hashes and SHA-256 token hashes are stored. The SMTP password is never sent
+  back to the browser.
+- Keep the escalation rules in server/accounts/routes.ts: non-superusers can only grant what they
+  have, cannot touch superusers, cannot disable / delete / un-superuser themselves; the last
+  active superuser stays.
+- Password reset answers must not reveal whether an email address has an account.
+- After changing accounts code run `npm run test:accounts` (throwaway database in the temp
+  folder, emails captured in memory, a local fake SMTP server; no training, no real data).
 
 ## How driving works (keep these rules when changing code)
 

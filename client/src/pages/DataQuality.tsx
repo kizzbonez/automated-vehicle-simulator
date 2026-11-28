@@ -173,7 +173,7 @@ function QuarantineQueue() {
   const [source, setSource] = useState('csv');
   const [items, setItems] = useState<QuarantineItem[]>([]);
   const [active, setActive] = useState<QuarantineItem | null>(null);
-  const [reviewer, setReviewer] = useState(user.name);
+  const reviewer = user.name;
   const [note, setNote] = useState('');
   const [corr, setCorr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -204,7 +204,7 @@ function QuarantineQueue() {
           if (m && m[2].trim() !== '') correction[m[1]] = m[2].trim();
         }
       }
-      await api(`/quarantine/${it.id}`, { body: { action, reviewer, note, correction } });
+      await api(`/quarantine/${it.id}`, { body: { action, note, correction } });
       pushToast({ severity: 'success', title: `Record ${it.event_id}: ${action === 'approve' ? 'correction approved' : action}`, message: `Reviewer: ${reviewer}` });
       setActive(null);
       load();
@@ -327,8 +327,8 @@ function QuarantineQueue() {
             <Field label="Corrections (one per line, field=value)" hint="Approval re-runs the quality gate; it must pass. Accuracy flags (possible near miss) are confirmed by your approval.">
               <textarea className={`${inputCls} h-24 font-mono text-xs`} value={corr} onChange={(e) => setCorr(e.target.value)} />
             </Field>
-            <Field label="Reviewer name (required)">
-              <input className={inputCls} value={reviewer} onChange={(e) => setReviewer(e.target.value)} />
+            <Field label="Reviewer">
+              <div className="rounded-lg bg-slate-50 px-3 py-1.5 text-sm text-slate-700">{reviewer} (your account)</div>
             </Field>
             <Field label="Note">
               <input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. confirmed with vehicle team" />

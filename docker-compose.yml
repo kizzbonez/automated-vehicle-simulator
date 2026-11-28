@@ -5,7 +5,8 @@ services:
     image: av-fleet-ai-monitoring:latest
     container_name: av-fleet-ai-monitoring
     ports:
-      - "3000:3000"
+      # Host port: AV_HOST_PORT in .env (default 3000) when 3000 is taken on this computer
+      - "${AV_HOST_PORT:-3000}:3000"
     # SMTP, APP_URL, SETUP_CODE, ... from .env (optional; see .env.example)
     env_file:
       - path: .env

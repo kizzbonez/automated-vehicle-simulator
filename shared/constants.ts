@@ -174,7 +174,9 @@ export const PERMISSIONS = {
   'auth.add_group': { app: 'Accounts', label: 'Add groups' },
   'auth.change_group': { app: 'Accounts', label: 'Change groups and their permissions' },
   'auth.delete_group': { app: 'Accounts', label: 'Delete groups' },
-  'auth.manage_email': { app: 'Accounts', label: 'Manage email (SMTP) settings and view the email log' },
+  // Changing the SMTP server or the site URL is superuser-only: whoever controls them can
+  // receive (or redirect) password reset links, including a superuser's.
+  'auth.manage_email': { app: 'Accounts', label: 'View email settings and the email log, send test emails' },
 } as const satisfies Record<string, { app: string; label: string }>;
 export type Permission = keyof typeof PERMISSIONS;
 export const PERMISSION_CODES = Object.keys(PERMISSIONS) as Permission[];
@@ -199,7 +201,7 @@ export const DEFAULT_GROUPS: { name: string; description: string; perms: Permiss
   },
   {
     name: 'Account Administrator',
-    description: 'Manage users, groups and email settings (cannot create superusers).',
+    description: 'Manage users and groups, view the email log (cannot create superusers, change SMTP, or change accounts that have more permissions).',
     perms: ['auth.view_user', 'auth.add_user', 'auth.change_user', 'auth.delete_user', 'auth.view_group', 'auth.add_group', 'auth.change_group', 'auth.delete_group', 'auth.manage_email'],
   },
 ];

@@ -18,6 +18,15 @@ All notable changes to this project are documented here. The project follows
 ### Changed
 - Model approvals and quarantine decisions record the signed-in account as the reviewer (no more typed reviewer names).
 
+### Security (from an independent review of the accounts code; each issue reproduced, fixed and covered by `npm run test:accounts`)
+- Only superusers can change the SMTP server or the site URL (an account admin could otherwise receive a superuser's reset link and take over the account); changing the server drops the saved SMTP password (it could be sent to an attacker's server).
+- Non-superuser admins cannot change the password or email of users who have permissions they lack; their own password / email only change on My account with the current password.
+- Reset links stop working when the email changes (the old address gets a notice); a forgot-password request no longer cancels a pending invite; no links for disabled accounts.
+- Lockout counts parallel wrong guesses atomically; unknown usernames get the same answers as locked accounts; a sign-in racing a password reset cannot keep a session; failed sign-ins no longer log the typed text; wrong current passwords are throttled.
+- WebSockets sign in with a first message instead of `?token=` in the URL and are re-checked every minute (expired or externally ended sessions disconnect).
+- Real client IPs in `npm run dev` (Vite proxy forwards them; the server trusts loopback by default) and only failed sign-ins count, so one classroom no longer shares one rate limit.
+- Approving a model starts the OTA rollout only with the Deploy permission. Email / username collisions are refused; self-protection checks accept any false-like value.
+
 ### Fixed
 - **Self-training rejected almost every candidate.** "Operator watching" (a car waiting over 10 s behind a blockage) and "remote assistance" notes were logged 10 times per second as `takeover` hard cases labelled `slow`. They made up about 99 % of the training logs, so candidates lost pedestrian / animal recall and failed the gate, and the 500-hard-case trigger fired every few minutes. Only real operator overrides are hard cases now, and training skips the old rows.
 - Log cleanup never deleted hard cases, so once they passed 150,000 rows every normal driving frame was deleted. Hard cases are now capped at 100,000.

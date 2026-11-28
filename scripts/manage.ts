@@ -59,7 +59,8 @@ async function askPassword(user: { username: string; email?: string }): Promise<
 async function createsuperuser() {
   let username = flag('username') ?? '';
   let email = flag('email') ?? '';
-  let password = process.env.SUPERUSER_PASSWORD ?? '';
+  // SUPERUSER_PASSWORD is only used with --noinput; interactively we always ask.
+  let password = noInput ? (process.env.SUPERUSER_PASSWORD ?? '') : '';
   if (noInput) {
     if (!username || !email || !password) throw new Error('--noinput needs --username, --email and SUPERUSER_PASSWORD.');
   } else {

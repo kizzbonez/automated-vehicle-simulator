@@ -51,6 +51,9 @@ export default function Email() {
 
   if (!view) return error ? <Card title="Email">{error}</Card> : <p className="text-sm text-slate-500">Loading...</p>;
   const env = view.config.source === 'environment';
+  // Only superusers may change where emails go: whoever controls SMTP or the site URL can
+  // receive or redirect password reset links (the server enforces this too).
+  const canEdit = me.isSuperuser;
   const save = (e: FormEvent) => {
     e.preventDefault();
     void run(() => api('/admin/email', { method: 'PUT', body: { site, ...(env ? {} : { smtp }) } }), 'Email settings saved');
@@ -59,18 +62,19 @@ export default function Email() {
   return (
     <div className="space-y-5">
       <FormError>{error}</FormError>
+      {!canEdit && <div className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900">Only a superuser can change the SMTP server or the site URL, because whoever controls them could receive password reset links. You can check the connection, send test emails and read the email log.</div>}
       <form onSubmit={save} className="grid gap-5 xl:grid-cols-2">
         <Card title="Site" subtitle="Used in email subjects and in the links of reset and invite emails">
           <div className="space-y-3">
             <div>
               <Label htmlFor="sname">Site name</Label>
-              <TextInput id="sname" value={site.siteName} onChange={(e) => setSite({ ...site, siteName: e.target.value })} />
+              <TextInput id="sname" value={site.siteName} disabled={!canEdit} onChange={(e) => setSite({ ...site, siteName: e.target.value })} />
             </div>
             <div>
               <Label htmlFor="surl" hint={view.urlFromEnv ? '(set by APP_URL in .env)' : '(the address people open the dashboard at)'}>
                 Site URL
               </Label>
-              <TextInput id="surl" value={site.siteUrl} disabled={view.urlFromEnv} onChange={(e) => setSite({ ...site, siteUrl: e.target.value })} placeholder="https://av.example.com" />
+              <TextInput id="surl" value={site.siteUrl} disabled={view.urlFromEnv || !canEdit} onChange={(e) => setSite({ ...site, siteUrl: e.target.value })} placeholder="https://av.example.com" />
             </div>
           </div>
         </Card>
@@ -83,7 +87,7 @@ export default function Email() {
             </span>
           }
         >
-          <fieldset disabled={env} className="grid gap-3 sm:grid-cols-6">
+          <fieldset disabled={env || !canEdit} className="grid gap-3 sm:grid-cols-6">
             {env && <p className="text-sm text-slate-600 sm:col-span-6">These values come from the SMTP_* variables in .env. Change them there and restart the server.</p>}
             <div className="sm:col-span-4">
               <Label htmlFor="host">Server (host)</Label>
@@ -98,7 +102,7 @@ export default function Email() {
               <TextInput id="user" value={smtp.user} onChange={(e) => setSmtp({ ...smtp, user: e.target.value })} autoComplete="off" />
             </div>
             <div className="sm:col-span-3">
-              <Label htmlFor="pass" hint={view.config.passwordSet ? '(saved; leave empty to keep it)' : undefined}>
+              <Label htmlFor="pass" hint={view.config.passwordSet ? '(saved; empty keeps it while server, port and username stay the same)' : undefined}>
                 Password
               </Label>
               <PasswordInput id="pass" value={smtp.password} onChange={(v) => setSmtp({ ...smtp, password: v })} autoComplete="new-password" placeholder={view.config.passwordSet ? '••••••••' : ''} />
@@ -114,10 +118,10 @@ export default function Email() {
           </fieldset>
         </Card>
         <div className="flex flex-wrap items-center gap-2 xl:col-span-2">
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" disabled={busy || !canEdit}>
             Save
           </Button>
-          {view.config.source === 'database' && (
+          {view.config.source === 'database' && canEdit && (
             <Button variant="ghost" disabled={busy} onClick={() => run(() => api('/admin/email', { method: 'PUT', body: { smtp: null } }), 'In-app SMTP settings removed')}>
               Remove SMTP settings
             </Button>

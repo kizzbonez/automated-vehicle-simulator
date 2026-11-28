@@ -153,10 +153,12 @@ export function connectWs(): void {
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
   const token = useLive.getState().user?.token;
   if (!token) return;
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?token=${encodeURIComponent(token)}`;
+  // The token goes in the first message, not the URL (URLs end up in proxy logs).
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
   const ws = new WebSocket(url);
   socket = ws;
   socket.onopen = () => {
+    ws.send(JSON.stringify({ type: 'auth', token }));
     retry = 0;
     useLive.setState({ connected: true, lastMessageAt: Date.now() });
     if (sceneVehicle) socket?.send(JSON.stringify({ type: 'subscribe-scene', vehicleId: sceneVehicle }));

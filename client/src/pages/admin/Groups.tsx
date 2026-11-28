@@ -8,7 +8,7 @@ import { FormError, Label, TextInput } from '../../components/auth/AuthShell';
 import { PermissionPicker, useGrantable } from '../../components/auth/PermissionPicker';
 import { Badge, Button, Card, cx, Empty, inputCls, Modal, PermButton, Table, Td, Th, useCan } from '../../components/ui';
 import { api } from '../../lib/api';
-import { pushToast } from '../../lib/store';
+import { pushToast, useLive } from '../../lib/store';
 
 export function GroupList() {
   const nav = useNavigate();
@@ -72,6 +72,7 @@ export function GroupEdit() {
   const canViewUsers = useCan('auth.view_user');
   const canMembers = canChangeUsers && canViewUsers;
   const grantable = useGrantable();
+  const me = useLive((s) => s.user)!;
   const [group, setGroup] = useState<GroupRow | null>(null);
   const [form, setForm] = useState({ name: '', description: '', perms: [] as Permission[], members: [] as number[] });
   const [users, setUsers] = useState<UserRow[]>([]);
@@ -165,7 +166,9 @@ export function GroupEdit() {
             <div className="grid max-h-80 gap-1.5 overflow-auto sm:grid-cols-2 xl:grid-cols-3">
               {shownUsers.map((u) => {
                 const on = form.members.includes(u.id);
-                const disabled = !canEdit || (!on && !allGrantable);
+                // Only a superuser can change a superuser's memberships.
+                const manageable = me.isSuperuser || !u.isSuperuser;
+                const disabled = !canEdit || !manageable || (!on && !allGrantable);
                 return (
                   <label key={u.id} className={cx('flex items-center gap-2 rounded-lg border px-3 py-2 text-sm', on ? 'border-brand-300 bg-brand-50/50' : 'border-slate-200', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
                     <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => setForm({ ...form, members: e.target.checked ? [...form.members, u.id] : form.members.filter((x) => x !== u.id) })} className="h-4 w-4 rounded border-slate-300 text-brand-600" />

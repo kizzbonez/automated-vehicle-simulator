@@ -54,8 +54,12 @@ export default function UserEdit() {
     if (canGroups) api<GroupRow[]>('/admin/groups').then(setGroups).catch(() => {});
   }, [canGroups, id]);
 
-  // Only superusers may change superuser accounts (the server enforces the same).
+  // Non-superusers may not change superusers. For users who have permissions they lack, they
+  // may not change the password or email (that would hand those permissions over). The server
+  // enforces both.
   const locked = !canChange || (!!user?.isSuperuser && !me.isSuperuser);
+  const extraPerms = user && !me.isSuperuser ? user.effectivePerms.filter((p) => !me.perms.includes(p)) : [];
+  const credLocked = locked || extraPerms.length > 0;
   const isSelf = user?.id === me.id;
   const inherited = [...new Set(groups.filter((g) => form.groups.includes(g.id)).flatMap((g) => g.perms))];
   const groupGrantable = (g: GroupRow) => g.perms.every(grantable);
@@ -112,6 +116,8 @@ export default function UserEdit() {
       </div>
       {locked && user && !canChange && <div className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">You can view this user. Changing users needs the permission “Change users”.</div>}
       {locked && user?.isSuperuser && !me.isSuperuser && <div className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900">This is a superuser. Only a superuser can change it.</div>}
+      {canChange && !user?.isSuperuser && extraPerms.length > 0 && <div className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900">This user has permissions you do not have, so only a superuser can change their password or email. You can still email them a reset link to their own address.</div>}
+      {isSelf && <div className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">This is your own account. Change your email and password on <Link to="/account" className="font-semibold text-brand-700 hover:underline">My account</Link> (it asks for your current password).</div>}
 
       <form onSubmit={save} className="space-y-5">
         <div className="grid gap-5 xl:grid-cols-2">
@@ -127,7 +133,7 @@ export default function UserEdit() {
                 </div>
                 <div>
                   <Label htmlFor="email">Email</Label>
-                  <TextInput id="email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="off" />
+                  <TextInput id="email" type="email" value={form.email} disabled={isSelf || (!isNew && credLocked)} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="off" />
                 </div>
                 <div>
                   <Label htmlFor="first">First name</Label>
@@ -201,9 +207,11 @@ export default function UserEdit() {
                   <Button size="sm" variant="secondary" disabled={locked || busy || !user!.email} title={!user!.email ? 'Add an email address first' : undefined} onClick={() => act(() => api(`/admin/users/${id}/send-reset`, { body: {} }), emailStatusText)}>
                     {user!.hasPassword ? 'Email a password reset link' : 'Email an invite link'}
                   </Button>
-                  <Button size="sm" variant="secondary" disabled={locked || busy} onClick={() => setPwModal(true)}>
-                    Set a new password
-                  </Button>
+                  {!isSelf && (
+                    <Button size="sm" variant="secondary" disabled={credLocked || busy} onClick={() => setPwModal(true)}>
+                      Set a new password
+                    </Button>
+                  )}
                   {user!.lockedUntil && (
                     <Button size="sm" variant="warn" disabled={locked || busy} onClick={() => act(() => api(`/admin/users/${id}/unlock`, { body: {} }), 'Account unlocked')}>
                       Unlock now
@@ -213,7 +221,7 @@ export default function UserEdit() {
                     Sign out everywhere
                   </Button>
                   {user!.hasPassword && !isSelf && (
-                    <Button size="sm" variant="ghost" disabled={locked || busy} onClick={() => act(() => api(`/admin/users/${id}/set-unusable`, { body: {} }), 'Password removed; the user needs a reset link to sign in')}>
+                    <Button size="sm" variant="ghost" disabled={credLocked || busy} onClick={() => act(() => api(`/admin/users/${id}/set-unusable`, { body: {} }), 'Password removed; the user needs a reset link to sign in')}>
                       Remove password
                     </Button>
                   )}

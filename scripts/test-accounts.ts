@@ -13,6 +13,7 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'av-accounts-test-'));
 process.env.DATA_DIR = tmp;
 process.env.EMAIL_BACKEND = 'memory';
+process.env.WS_RECHECK_MS = '250'; // re-check open WebSockets quickly in this test
 for (const k of ['SMTP_HOST', 'APP_URL', 'SITE_NAME', 'SETUP_CODE', 'SESSION_IDLE_HOURS', 'SESSION_REMEMBER_DAYS', 'PASSWORD_RESET_HOURS', 'INVITE_DAYS', 'LOGIN_MAX_FAILURES', 'LOGIN_LOCK_MINUTES']) delete process.env[k];
 
 const express = (await import('express')).default;
@@ -55,20 +56,20 @@ async function call(method: string, path: string, body?: unknown, token?: string
   return { status: res.status, data };
 }
 const linkToken = (text: string) => text.match(/\/(?:reset-password|invite)\/([A-Za-z0-9_-]+)/)?.[1] ?? '';
+/** Connect, sign in with the first message (as the dashboard does), report open or the close code. */
 function wsClose(token: string | null): Promise<number | 'open'> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${token ? `?token=${token}` : ''}`);
-    let opened = false;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     ws.on('open', () => {
-      opened = true;
+      ws.send(JSON.stringify({ type: 'auth', token: token ?? '' }));
       setTimeout(() => {
         if (ws.readyState === WebSocket.OPEN) {
           resolve('open');
           ws.close();
         }
-      }, 150);
+      }, 200);
     });
-    ws.on('close', (code) => resolve(opened && code === 1005 ? 'open' : code));
+    ws.on('close', (code) => resolve(code));
     ws.on('error', () => {});
   });
 }
@@ -216,7 +217,146 @@ r = await call('GET', '/admin/email', undefined, reviewerToken);
 check('email settings need auth.manage_email', r.status === 403, r);
 
 
-// ---- 8. Real SMTP delivery (nodemailer -> a minimal local SMTP server) ------------------------
+// ---- 8. Security review findings (each was reproduced before the fix) ----------------------------
+const { db } = await import('../server/db');
+const clearIpLimits = () => {
+  (store.limits.login as any).hits.clear();
+  (store.limits.reset as any).hits.clear();
+  (store.limits.resetPerAddress as any).hits.clear();
+};
+clearIpLimits();
+const superTok = (await call('POST', '/auth/login', { username: 'admin', password: 'Str0ng!Passw0rd' })).data?.token as string;
+const uaTok2 = (await call('POST', '/auth/login', { username: 'useradmin', password: 'Purple-Cone-555' })).data?.token as string;
+const mlGroup = groups['ML Engineer / Safety Reviewer'].id;
+
+// Email settings: only superusers may point SMTP / the site URL elsewhere (reset-link hijack).
+r = await call('PUT', '/admin/email', { smtp: { host: 'evil.example', port: 25, user: 'x', password: '', from: 'x@evil.example' } }, uaTok2);
+check('account admin cannot change SMTP (403)', r.status === 403, r);
+r = await call('PUT', '/admin/email', { site: { siteUrl: 'https://evil.example' } }, uaTok2);
+check('account admin cannot change the site URL (403)', r.status === 403, r);
+r = await call('GET', '/admin/email', undefined, uaTok2);
+check('account admin can still view email settings and log', r.status === 200, r);
+// Saved SMTP password is not reused for a different server.
+await call('PUT', '/admin/email', { smtp: { host: 'smtp.a.example', port: 587, user: 'u', password: 'secret-a', from: 'a@a.example' } }, superTok);
+r = await call('PUT', '/admin/email', { smtp: { host: 'smtp.a.example', port: 587, user: 'u', password: '', from: 'b@a.example' } }, superTok);
+check('empty password keeps the saved one for the same server', r.data?.config?.passwordSet === true, r.data?.config);
+r = await call('PUT', '/admin/email', { smtp: { host: 'smtp.other.example', port: 587, user: 'u', password: '', from: 'b@a.example' } }, superTok);
+check('changing the server drops the saved password', r.data?.config?.passwordSet === false, r.data?.config);
+
+// Credentials of a user with more permissions: superuser only.
+r = await call('POST', '/admin/users', { username: 'mlperson', email: 'ml@example.com', password: 'Teal-Sensor-404', groups: [mlGroup] }, superTok);
+const mlId = r.data?.user?.id;
+r = await call('POST', `/admin/users/${mlId}/password`, { password: 'Taken-Over-1234' }, uaTok2);
+check('account admin cannot set the password of a more powerful user', r.status === 403, r);
+r = await call('PATCH', `/admin/users/${mlId}`, { email: 'attacker@example.com' }, uaTok2);
+check('account admin cannot change that user’s email', r.status === 403, r);
+r = await call('POST', `/admin/users/${mlId}/set-unusable`, {}, uaTok2);
+check('account admin cannot remove that user’s password', r.status === 403, r);
+r = await call('PATCH', `/admin/users/${mlId}`, { firstName: 'Mila' }, uaTok2);
+check('account admin can still edit that user’s name', r.status === 200, r);
+outbox.length = 0;
+r = await call('POST', `/admin/users/${mlId}/send-reset`, {}, uaTok2);
+check('account admin can email them a reset link (to their own address)', r.status === 200 && outbox.at(-1)?.to === 'ml@example.com', r);
+
+// A reset link stops working when the email address changes.
+const oldLink = linkToken(outbox.at(-1)?.text ?? '');
+await call('PATCH', `/admin/users/${mlId}`, { email: 'ml.new@example.com' }, superTok);
+r = await call('POST', '/auth/password/reset/confirm', { token: oldLink, password: 'Teal-Sensor-405' });
+check('reset link sent to the old address no longer works', r.status === 400, r);
+
+// Own credentials through the admin API: refused (they go through My account).
+const uaId2 = (await call('GET', '/admin/users?q=useradmin', undefined, superTok)).data[0].id;
+r = await call('POST', `/admin/users/${uaId2}/password`, { password: 'New-Own-Pass-77' }, uaTok2);
+check('own password cannot be set through the admin API', r.status === 400, r);
+r = await call('PATCH', `/admin/users/${uaId2}`, { email: 'ua2@example.com' }, uaTok2);
+check('own email cannot be changed through the admin API', r.status === 400, r);
+r = await call('PATCH', `/admin/users/${uaId2}`, { isActive: 0 }, uaTok2);
+check('isActive: 0 on yourself is refused like false', r.status === 400, r);
+
+// Lockout: parallel wrong guesses are all counted; unknown names answer like locked ones.
+clearIpLimits();
+await call('POST', '/admin/users', { username: 'racer', email: 'racer@example.com', password: 'Fast-Racer-2026' }, superTok);
+await Promise.all(Array.from({ length: 8 }, () => call('POST', '/auth/login', { username: 'racer', password: 'wrong-guess-xx' })));
+r = await call('POST', '/auth/login', { username: 'racer', password: 'Fast-Racer-2026' });
+check('8 parallel wrong guesses lock the account', r.status === 429, r);
+clearIpLimits();
+const lockedMsg = r.data?.error;
+let last: any = null;
+for (let i = 0; i < 6; i++) last = await call('POST', '/auth/login', { username: 'ghost-user', password: 'whatever-123' });
+check('unknown username gets the same lockout answer', last.status === 429 && last.data?.error === lockedMsg, last);
+clearIpLimits();
+await call('POST', '/auth/login', { username: 'Hunter2-My-Real-Password', password: 'x' });
+const leaked = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE actor LIKE '%Hunter2%' OR details LIKE '%Hunter2%' OR target LIKE '%Hunter2%'").get() as { n: number };
+check('failed sign-in does not log the typed text', leaked.n === 0, leaked);
+r = await call('POST', '/auth/login', { username: 'operator', password: 'Demo!Pass2026' });
+check('successful sign-ins do not use up the per-IP limit', r.status === 200, r);
+
+// A sign-in with the old password that starts just after a password reset (while the reset
+// is still hashing) must not end up with a working session.
+let raceSurvived = 0;
+for (const delay of [2, 5, 10, 20, 30]) {
+  clearIpLimits();
+  await call('POST', '/admin/users', { username: `race${delay}`, email: `race${delay}@example.com`, password: 'Old-Racing-Pass-1' }, superTok);
+  outbox.length = 0;
+  await call('POST', '/auth/password/reset', { email: `race${delay}@example.com` });
+  await new Promise((res) => setTimeout(res, 50));
+  const tk = linkToken(outbox.at(-1)?.text ?? '');
+  const resetP = call('POST', '/auth/password/reset/confirm', { token: tk, password: 'New-Racing-Pass-2' });
+  await new Promise((res) => setTimeout(res, delay));
+  const lr = await call('POST', '/auth/login', { username: `race${delay}`, password: 'Old-Racing-Pass-1' });
+  await resetP;
+  if (lr.status === 200 && (await call('GET', '/auth/me', undefined, lr.data.token)).status === 200) raceSurvived++;
+}
+check('no session survives a concurrent password reset', raceSurvived === 0, { raceSurvived });
+
+// Username / email collisions and invites.
+r = await call('POST', '/admin/users', { username: 'alice@corp.example', password: 'Alice-Corp-Pass-9' }, superTok);
+const opTok = (await call('POST', '/auth/login', { username: 'operator', password: 'Demo!Pass2026' })).data?.token as string;
+r = await call('PATCH', '/auth/me', { email: 'alice@corp.example', currentPassword: 'Demo!Pass2026' }, opTok);
+check('email cannot be another account’s username', r.status === 400, r);
+outbox.length = 0;
+await call('POST', '/admin/users', { username: 'invitee', email: 'invitee@example.com', sendInvite: true }, superTok);
+const inviteTk = linkToken(outbox.at(-1)?.text ?? '');
+await call('POST', '/auth/password/reset', { email: 'invitee@example.com' });
+await new Promise((res) => setTimeout(res, 50));
+r = await call('GET', `/auth/password/reset/${inviteTk}`);
+check('a forgot-password request does not cancel a pending invite', r.data?.valid === true && r.data?.purpose === 'invite', r.data);
+r = await call('PATCH', '/admin/users/' + (await call('GET', '/admin/users?q=invitee', undefined, superTok)).data[0].id, { isActive: false }, superTok);
+r = await call('POST', `/admin/users/${r.data.id}/send-reset`, {}, superTok);
+check('no link is sent to a disabled account', r.status === 400, r);
+
+// Own email change notifies the old address; current-password guesses are throttled.
+outbox.length = 0;
+r = await call('PATCH', '/auth/me', { email: 'op@example.com', currentPassword: 'Demo!Pass2026' }, opTok);
+r = await call('PATCH', '/auth/me', { email: 'op2@example.com', currentPassword: 'Demo!Pass2026' }, opTok);
+await new Promise((res) => setTimeout(res, 50));
+check('old address is told about the email change', outbox.some((m) => m.to === 'op@example.com' && /email address .* was changed/i.test(m.subject + m.text)), outbox.map((m) => [m.to, m.subject]));
+let reauth: any = null;
+for (let i = 0; i < 11; i++) reauth = await call('POST', '/auth/password/change', { currentPassword: `wrong-${i}`, newPassword: 'Whatever-New-99' }, opTok);
+check('wrong current passwords are throttled', reauth.status === 429, reauth);
+
+// Open WebSockets are re-checked: a session ended elsewhere (CLI, expiry) is disconnected.
+const wsTok = (await call('POST', '/auth/login', { username: 'mlperson', password: 'Teal-Sensor-404' })).data?.token as string;
+const closed = await new Promise<number | 'still open'>((resolve) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  ws.on('open', () => {
+    ws.send(JSON.stringify({ type: 'auth', token: wsTok }));
+    setTimeout(() => db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(mlId), 200);
+    setTimeout(() => resolve('still open'), 2000);
+  });
+  ws.on('close', (code) => resolve(code));
+  ws.on('error', () => {});
+});
+check('socket of a session ended outside the API is closed (4401)', closed === 4401, closed);
+const silent = await new Promise<number | 'still open'>((resolve) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  ws.on('close', (code) => resolve(code));
+  ws.on('error', () => {});
+  setTimeout(() => resolve('still open'), 6500);
+});
+check('socket that never signs in is closed after 5 s (4401)', silent === 4401, silent);
+
+// ---- 9. Real SMTP delivery (nodemailer -> a minimal local SMTP server) ------------------------
 process.env.EMAIL_BACKEND = '';
 const received: { auth: string | null; from: string; to: string[]; data: string }[] = [];
 

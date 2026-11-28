@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useMatch, useParams } from 'react-router-dom';
 import type { AuthStatus } from '../../shared/accounts';
 import type { Permission } from '../../shared/constants';
 import Layout from './components/Layout';
@@ -39,6 +39,12 @@ function RequirePerm({ perm, children }: { perm: Permission; children: ReactNode
   return ok ? <>{children}</> : <Card title="No access">You do not have permission to open this page. Ask an administrator to add you to a group that has it.</Card>;
 }
 
+/** "/new" needs the add permission; an existing record needs the view permission. */
+function EditGuard({ add, view, children }: { add: Permission; view: Permission; children: ReactNode }) {
+  const { id } = useParams();
+  return <RequirePerm perm={id === 'new' ? add : view}>{children}</RequirePerm>;
+}
+
 const FALLBACK_STATUS: AuthStatus = { setupRequired: false, siteName: 'AV Fleet Data & AI Monitoring Platform', emailConfigured: false };
 
 export async function loadBootstrap(): Promise<void> {
@@ -69,6 +75,9 @@ export default function App() {
   const token = user?.token ?? null;
   const status = useLive((s) => s.authStatus);
   const phase = useLive((s) => s.boot.phase);
+  // Reset / invite links are full-screen pages, also when someone is signed in.
+  const resetLink = useMatch('/reset-password/:token');
+  const inviteLink = useMatch('/invite/:token');
 
   // Is a first-time setup needed? (checked on load and after every sign-out)
   useEffect(() => {
@@ -110,6 +119,7 @@ export default function App() {
       </Routes>
     );
   }
+  if (resetLink || inviteLink) return <ResetPassword invite={!!inviteLink} token={(resetLink ?? inviteLink)!.params.token} />;
   return (
     <Layout>
       <Suspense fallback={<div className="p-10 text-center text-sm text-slate-500">Loading...</div>}>
@@ -131,13 +141,11 @@ export default function App() {
           <Route path="/audit" element={<Audit />} />
           <Route path="/account" element={<Account />} />
           <Route path="/admin/users" element={<RequirePerm perm="auth.view_user"><Users /></RequirePerm>} />
-          <Route path="/admin/users/:id" element={<RequirePerm perm="auth.view_user"><UserEdit /></RequirePerm>} />
+          <Route path="/admin/users/:id" element={<EditGuard add="auth.add_user" view="auth.view_user"><UserEdit /></EditGuard>} />
           <Route path="/admin/groups" element={<RequirePerm perm="auth.view_group"><GroupList /></RequirePerm>} />
-          <Route path="/admin/groups/:id" element={<RequirePerm perm="auth.view_group"><GroupEdit /></RequirePerm>} />
+          <Route path="/admin/groups/:id" element={<EditGuard add="auth.add_group" view="auth.view_group"><GroupEdit /></EditGuard>} />
           <Route path="/admin/email" element={<RequirePerm perm="auth.manage_email"><Email /></RequirePerm>} />
           <Route path="/login" element={<Navigate to="/" replace />} />
-          <Route path="/reset-password/:token" element={<ResetPassword />} />
-          <Route path="/invite/:token" element={<ResetPassword invite />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

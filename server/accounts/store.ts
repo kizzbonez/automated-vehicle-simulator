@@ -123,6 +123,20 @@ export class Limiter {
     private max: number,
     private windowMs: number,
   ) {}
+  private recent(key: string): number[] {
+    const now = Date.now();
+    const list = (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs);
+    this.hits.set(key, list);
+    return list;
+  }
+  /** True while the key is under its limit (does not count). */
+  check(key: string): boolean {
+    return this.recent(key).length < this.max;
+  }
+  /** Count one event (e.g. a failed attempt). */
+  add(key: string): void {
+    this.recent(key).push(Date.now());
+  }
   /** Records a hit; false when the key is over its limit. */
   hit(key: string): boolean {
     const now = Date.now();
@@ -138,7 +152,12 @@ export class Limiter {
   }
 }
 export const limits = {
+  /** Failed sign-ins per IP (successful ones do not count). */
   login: new Limiter(20, 10 * 60_000),
+  /** Failed sign-ins per unknown username / email: answered exactly like a locked account. */
+  unknownLogin: new Limiter(POLICY.maxFailedLogins, POLICY.lockMs),
+  /** Wrong "current password" on own-account changes, per user. */
+  reauth: new Limiter(10, 15 * 60_000),
   reset: new Limiter(5, 15 * 60_000),
   resetPerAddress: new Limiter(3, 60 * 60_000),
   setup: new Limiter(10, 10 * 60_000),
@@ -274,6 +293,9 @@ function cleanUserInput(input: UserInput, existingId: number | null): UserInput 
     if (!USERNAME_RE.test(username)) throw bad('Username: 3-150 characters, letters, digits and @ . + - _ only.');
     const other = byUsername(username);
     if (other && other.id !== existingId) throw bad(`The username "${username}" is already taken.`);
+    // Sign-in accepts a username or an email, so the two must not collide across accounts.
+    const clash = username.includes('@') ? byEmail(username) : undefined;
+    if (clash && clash.id !== existingId) throw bad('This username is another account’s email address.');
     out.username = username;
   }
   if (input.email !== undefined) {
@@ -282,6 +304,8 @@ function cleanUserInput(input: UserInput, existingId: number | null): UserInput 
     if (email.length > 254) throw bad('Email address is too long.');
     const other = byEmail(email);
     if (other && other.id !== existingId) throw bad('Another account already uses this email address.');
+    const clash = email ? byUsername(email) : undefined;
+    if (clash && clash.id !== existingId) throw bad('Another account already uses this email address.');
     out.email = email;
   }
   if (input.firstName !== undefined) out.firstName = String(input.firstName).trim().slice(0, 150);
@@ -360,6 +384,8 @@ export function updateUser(id: number, input: UserInput): UserRow {
       id,
     );
     writeGroupsAndPerms(id, clean.groups, clean.perms);
+    // Links already sent to the old address must stop working.
+    if (clean.email !== undefined && clean.email.toLowerCase() !== u.email.toLowerCase()) db.prepare('DELETE FROM auth_tokens WHERE user_id = ? AND used_at IS NULL').run(id);
   })();
   if (clean.isActive === false) deleteUserSessions(id);
   notifyUsers([id]);
@@ -415,48 +441,81 @@ export function findByEmail(email: string) {
   return u ? userInfo(u.id) : null;
 }
 
-/** Profile fields a user may change on their own account. */
-export async function updateOwnProfile(p: Principal, input: { firstName?: string; lastName?: string; email?: string; currentPassword?: string }): Promise<void> {
-  const u = getUserDb(p.id)!;
-  if (input.email !== undefined && String(input.email).trim().toLowerCase() !== u.email.toLowerCase()) {
-    // Changing the address that receives reset links needs the current password.
-    if (!(await verifyPassword(String(input.currentPassword ?? ''), u.password))) throw bad('Enter your current password to change your email address.');
+/** Check the signed-in user's current password (throttled, so a stolen session cannot guess it). */
+async function confirmCurrentPassword(p: Principal, password: string, message: string): Promise<void> {
+  const key = String(p.id);
+  if (!limits.reauth.check(key)) throw new HttpError(429, 'Too many wrong passwords. Wait 15 minutes and try again.');
+  if (!(await verifyPassword(String(password ?? ''), getUserDb(p.id)?.password))) {
+    limits.reauth.add(key);
+    throw bad(message);
   }
+}
+
+/** Profile fields a user may change on their own account. Returns the old email when it changed. */
+export async function updateOwnProfile(p: Principal, input: { firstName?: string; lastName?: string; email?: string; currentPassword?: string }): Promise<{ oldEmail: string | null }> {
+  const u = getUserDb(p.id)!;
+  const emailChanged = input.email !== undefined && String(input.email).trim().toLowerCase() !== u.email.toLowerCase();
+  // Changing the address that receives reset links needs the current password.
+  if (emailChanged) await confirmCurrentPassword(p, String(input.currentPassword ?? ''), 'Enter your current password to change your email address.');
   updateUser(p.id, { firstName: input.firstName, lastName: input.lastName, email: input.email });
+  return { oldEmail: emailChanged && u.email ? u.email : null };
 }
 
 export async function changeOwnPassword(p: Principal, current: string, next: string): Promise<void> {
-  const u = getUserDb(p.id)!;
-  if (!(await verifyPassword(String(current ?? ''), u.password))) throw bad('Your current password is not correct.');
+  await confirmCurrentPassword(p, current, 'Your current password is not correct.');
   if (current === next) throw bad('The new password must be different from the current one.');
   await setPassword(p.id, String(next ?? ''), { exceptSessionId: p.sessionId });
 }
 
 // ---- Login -----------------------------------------------------------------------------------
 
-/** Check credentials (username or email). Locks the account after repeated failures. */
+/** The account a sign-in identifier means: the username first, then the email address. */
+function byIdentifier(id: string): UserDb | undefined {
+  return id ? (byUsername(id) ?? (id.includes('@') ? byEmail(id) : undefined)) : undefined;
+}
+
+/** Username of the account an identifier means (for the audit log; never the typed text). */
+export function accountForIdentifier(identifier: string): string | null {
+  return byIdentifier(String(identifier ?? '').trim().slice(0, 254))?.username ?? null;
+}
+
+const LOCKED = 'Too many failed sign-in attempts for this account. Try again later, or reset your password.';
+
+/**
+ * Check credentials (username or email). Locks the account after repeated failures. Unknown
+ * identifiers are counted and answered the same way, so the replies do not reveal which
+ * accounts exist. Call createSession right after this resolves (no await in between).
+ */
 export async function authenticate(identifier: string, password: string): Promise<number> {
-  const id = String(identifier ?? '').trim();
+  const id = String(identifier ?? '').trim().slice(0, 254);
   const pw = String(password ?? '');
-  const u = id ? (id.includes('@') ? (byEmail(id) ?? byUsername(id)) : byUsername(id)) : undefined;
-  const now = Date.now();
-  if (u?.locked_until && u.locked_until > now) {
+  const key = id.toLowerCase();
+  const u = byIdentifier(id);
+  if ((u?.locked_until && u.locked_until > Date.now()) || (!u && id && !limits.unknownLogin.check(key))) {
     await verifyPassword(pw, null);
-    const mins = Math.ceil((u.locked_until - now) / 60_000);
-    throw new HttpError(429, `Too many failed sign-in attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}, or reset your password.`);
+    throw new HttpError(429, LOCKED);
   }
   const ok = await verifyPassword(pw, u?.password);
   if (!u || !ok) {
     if (u) {
-      const n = u.failed_logins + 1;
-      if (n >= POLICY.maxFailedLogins) db.prepare('UPDATE auth_users SET failed_logins = 0, locked_until = ? WHERE id = ?').run(now + POLICY.lockMs, u.id);
-      else db.prepare('UPDATE auth_users SET failed_logins = ? WHERE id = ?').run(n, u.id);
-    }
+      // Atomic increment: parallel wrong guesses are all counted.
+      const n = (db.prepare('UPDATE auth_users SET failed_logins = failed_logins + 1 WHERE id = ? RETURNING failed_logins').get(u.id) as { failed_logins: number }).failed_logins;
+      if (n >= POLICY.maxFailedLogins) db.prepare('UPDATE auth_users SET failed_logins = 0, locked_until = ? WHERE id = ?').run(Date.now() + POLICY.lockMs, u.id);
+    } else if (id) limits.unknownLogin.add(key);
     throw bad('Wrong username / email or password.');
   }
-  if (!u.is_active) throw new HttpError(403, 'This account is disabled. Ask an administrator to enable it.');
-  db.prepare('UPDATE auth_users SET failed_logins = 0, locked_until = NULL, last_login = ? WHERE id = ?').run(now, u.id);
-  if (needsRehash(u.password)) db.prepare('UPDATE auth_users SET password = ? WHERE id = ?').run(await hashPassword(pw), u.id);
+  let expected = u.password;
+  if (needsRehash(u.password)) {
+    const h = await hashPassword(pw);
+    if (db.prepare('UPDATE auth_users SET password = ? WHERE id = ? AND password = ?').run(h, u.id, u.password).changes) expected = h;
+  }
+  // Re-read after the slow hashing: a parallel request may have locked the account, or a
+  // password reset may have replaced the password (its session purge must win).
+  const cur = getUserDb(u.id);
+  if (!cur || cur.password !== expected) throw bad('Wrong username / email or password.');
+  if (cur.locked_until && cur.locked_until > Date.now()) throw new HttpError(429, LOCKED);
+  if (!cur.is_active) throw new HttpError(403, 'This account is disabled. Ask an administrator to enable it.');
+  db.prepare('UPDATE auth_users SET failed_logins = 0, locked_until = NULL, last_login = ? WHERE id = ?').run(Date.now(), u.id);
   return u.id;
 }
 
@@ -521,13 +580,17 @@ export function notifyUsers(ids: number[]): void {
 
 export type TokenPurpose = 'reset' | 'invite';
 
-/** New single-use link token; older unused tokens of this user stop working. */
+/**
+ * New single-use link token. Older unused tokens of the same purpose stop working (so a
+ * "forgot password" request from anyone cannot cancel an admin's invite). Setting the
+ * password, or changing the email address, ends all of them.
+ */
 export function createUserToken(userId: number, purpose: TokenPurpose): { token: string; expiresAt: number } {
   const { token, hash } = newToken(32);
   const now = Date.now();
   const expiresAt = now + (purpose === 'invite' ? POLICY.inviteTtlMs : POLICY.resetTtlMs);
   db.transaction(() => {
-    db.prepare('DELETE FROM auth_tokens WHERE user_id = ? AND used_at IS NULL').run(userId);
+    db.prepare('DELETE FROM auth_tokens WHERE user_id = ? AND purpose = ? AND used_at IS NULL').run(userId, purpose);
     db.prepare('INSERT INTO auth_tokens (token_hash, user_id, purpose, created_at, expires_at) VALUES (?, ?, ?, ?, ?)').run(hash, userId, purpose, now, expiresAt);
   })();
   return { token, expiresAt };
@@ -712,7 +775,10 @@ export async function runSetup(input: SetupInput): Promise<number> {
     const demo = input.demoPassword ? String(input.demoPassword) : null;
     if (demo) {
       if (!input.createDefaultGroups) throw bad('Demo accounts need the default groups.');
-      for (const d of DEMO_ACCOUNTS) checkPassword(demo, { username: d.username, firstName: d.firstName, lastName: d.lastName });
+      for (const d of DEMO_ACCOUNTS) {
+        const problems = passwordProblems(demo, { username: d.username, firstName: d.firstName, lastName: d.lastName });
+        if (problems.length) throw bad(`Demo password not accepted (account ${d.username}): ${problems.join(' ')}`);
+      }
     }
     const adminHash = await hashPassword(a.password);
     const demoHash = demo ? await hashPassword(demo) : null;

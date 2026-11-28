@@ -10,8 +10,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:3001',
-      '/ws': { target: 'ws://localhost:3001', ws: true },
+      // xfwd: pass the real client address (X-Forwarded-For) so per-IP sign-in limits and the
+      // audit log see each classmate, not 127.0.0.1 for everyone.
+      '/api': { target: 'http://localhost:3001', xfwd: true },
+      '/ws': { target: 'ws://localhost:3001', ws: true, xfwd: true },
     },
   },
   build: {

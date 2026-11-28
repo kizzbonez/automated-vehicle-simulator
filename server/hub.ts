@@ -10,9 +10,13 @@ interface ClientState {
   sceneVehicle: string | null;
   sessionId: number;
   userId: number;
+  token: string;
 }
 
-/** Resolves the session token a dashboard sends as ?token=... (null = not signed in). */
+/**
+ * Resolves the session token a dashboard sends in its first message, {type: 'auth', token}
+ * (null = not signed in). Not in the URL, so it never lands in proxy access logs.
+ */
 export type SocketAuth = (token: string | null) => { sessionId: number; userId: number } | null;
 
 const clients = new Map<WebSocket, ClientState>();
@@ -24,38 +28,53 @@ export const WS_UNAUTHORIZED = 4401;
 
 export function attachHub(server: Server, authenticate: SocketAuth): void {
   wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
-  wss.on('connection', (ws, req) => {
-    let token: string | null = null;
-    try {
-      token = new URL(req.url ?? '', 'http://localhost').searchParams.get('token');
-    } catch {
-      token = null;
-    }
-    const who = authenticate(token);
-    if (!who) {
-      ws.close(WS_UNAUTHORIZED, 'Please sign in');
-      return;
-    }
-    clients.set(ws, { sceneVehicle: null, sessionId: who.sessionId, userId: who.userId });
+  wss.on('connection', (ws) => {
+    // Nothing is sent until the first message proves a valid session.
+    const authTimer = setTimeout(() => ws.close(WS_UNAUTHORIZED, 'Please sign in'), 5000);
     ws.on('message', (raw) => {
+      let msg: any;
       try {
-        const msg = JSON.parse(String(raw));
-        const state = clients.get(ws);
-        if (!state) return;
-        if (msg.type === 'subscribe-scene') state.sceneVehicle = typeof msg.vehicleId === 'string' ? msg.vehicleId : null;
-        if (msg.type === 'unsubscribe-scene') state.sceneVehicle = null;
+        msg = JSON.parse(String(raw));
       } catch {
-        /* ignore malformed messages */
+        return; // ignore malformed messages
       }
+      const state = clients.get(ws);
+      if (!state) {
+        if (msg?.type !== 'auth') return;
+        clearTimeout(authTimer);
+        const token = typeof msg.token === 'string' ? msg.token : null;
+        const who = authenticate(token);
+        if (!who || !token) {
+          ws.close(WS_UNAUTHORIZED, 'Please sign in');
+          return;
+        }
+        clients.set(ws, { sceneVehicle: null, sessionId: who.sessionId, userId: who.userId, token });
+        if (onConnectHandler) {
+          onConnectHandler((channel, data) => {
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ channel, data }));
+          });
+        }
+        return;
+      }
+      if (msg.type === 'subscribe-scene') state.sceneVehicle = typeof msg.vehicleId === 'string' ? msg.vehicleId : null;
+      if (msg.type === 'unsubscribe-scene') state.sceneVehicle = null;
     });
-    ws.on('close', () => clients.delete(ws));
+    ws.on('close', () => {
+      clearTimeout(authTimer);
+      clients.delete(ws);
+    });
     ws.on('error', () => clients.delete(ws));
-    if (onConnectHandler) {
-      onConnectHandler((channel, data) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ channel, data }));
-      });
-    }
   });
+  // Re-check every session once a minute: expired sessions, and sessions ended from another
+  // process (npm run changepassword) are disconnected. An open dashboard counts as activity.
+  setInterval(() => {
+    for (const [ws, s] of clients) {
+      if (!authenticate(s.token)) {
+        clients.delete(ws);
+        ws.close(WS_UNAUTHORIZED, 'Session ended');
+      }
+    }
+  }, Number(process.env.WS_RECHECK_MS) || 60_000).unref();
 }
 
 /** Called for each new connection so it can receive an initial snapshot. */
